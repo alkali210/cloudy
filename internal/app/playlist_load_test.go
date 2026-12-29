@@ -274,7 +274,13 @@ func TestProgressivePlaylistAccountSwitchCancels(t *testing.T) {
 			Name:       "歌单",
 			TrackCount: 600,
 			Tracks:     []music.Track{fixtureTrack(1, music.Track{Name: "One"})},
-			TrackIDs:   func() []string { s := make([]string, 600); for i := range s { s[i] = fmt.Sprintf("%d", i+1) }; return s }(),
+			TrackIDs: func() []string {
+				s := make([]string, 600)
+				for i := range s {
+					s[i] = fmt.Sprintf("%d", i+1)
+				}
+				return s
+			}(),
 		}, nil
 	}
 	fetchPlaylistDetails = func(ctx context.Context, _ string, _ []string) ([]music.Track, error) {
