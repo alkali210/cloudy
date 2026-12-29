@@ -47,7 +47,8 @@ type trackList struct {
 	covers bool
 	list   *ui.ListElement[leaveRow[trackRowKey], leaveRow[trackRowKey]]
 	head   ui.Element
-	edge   *ui.FrameLoop // scrolls while a song is held at an edge
+	edge   *ui.FrameLoop   // scrolls while a song is held at an edge
+	auto   *listAutoScroll // middle-click continuous scrolling
 	rows   *leaving[trackRowKey]
 
 	view   string    // which list it is, as sorted and filtered
@@ -144,6 +145,7 @@ func (a *app) trackRowsGrouped(tracks func() []music.Track, groups func() []albu
 	}))
 	l.rows.moving(func(anim ui.Animation) { l.list.MoveAnimation(anim) })
 	listsTracks(a, l.list)
+	l.setupAutoScroll()
 	a.listFloats(l, foot)
 	l.orderGlides(top)
 	a.songCard(l)
@@ -315,6 +317,7 @@ func (l *trackList) songRow(index func() int, k trackRowKey) {
 			return a.songActions(tr(), pid())
 		}, func(ink paneInk) { a.songHead(ui.Untrack(tr))(ink) })
 		l.dragged(row, at, tr)
+		l.autoScrollOn(row)
 		row.Children(func() {
 			when(func() bool { return a.isPlaying(tr()) && !a.rowsBatchActive() }, a.rowGlow)
 			l.cells(row, tr, func() int { return at() + d.part(at()) }, looked)
@@ -436,7 +439,9 @@ func (l *trackList) cells(row ui.Element, tr func() *music.Track, at func() int,
 	// file NetEase knows nothing of keeps the room, its row in line.
 	when(func() bool { return !batch() }, func() {
 		ui.Box().Style(square(32), s.Shrink(0), centered).Children(func() {
-			when(func() bool { return !heartless(tr()) && (a.isLiked(tr()) || hovered()) }, func() { a.likeButton(tr, 15, pal.muted) })
+			when(func() bool { return !heartless(tr()) && (a.isLiked(tr()) || hovered()) }, func() {
+				l.autoScrollOn(a.likeButton(tr, 15, pal.muted))
+			})
 		})
 	})
 	ui.Text(now(func() string {

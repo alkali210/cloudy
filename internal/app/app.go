@@ -193,10 +193,11 @@ type app struct {
 	albums              map[music.Ref]*albumData
 	users               map[music.Ref]*userData
 	podcasts            map[music.Ref]*podcastData
-	podcastTab          *podcastTab // the podcasts tab's lists
-	trackList           trackListAt // the list of songs or cards showing, if the page has one
-	trackRow            []int       // the row of trackList each song shown is at
-	groupRow            []int       // the row of trackList each album's title is at, sorted by album
+	podcastTab          *podcastTab     // the podcasts tab's lists
+	trackList           trackListAt     // the list of songs or cards showing, if the page has one
+	trackAutoScroll     *listAutoScroll // active song list's middle-click auto-scroll state, if any
+	trackRow            []int           // the row of trackList each song shown is at
+	groupRow            []int           // the row of trackList each album's title is at, sorted by album
 	batch               batchSelection
 	// Where the page open and the sidebar are scrolled: a page's is its own,
 	// kept with it for going back to (nav_keep.go).
