@@ -77,6 +77,57 @@ func stamp(id string, v reflect.Value) {
 	}
 }
 
+func stampTrack(id string, t *music.Track) {
+	t.Source = id
+	t.LocalPath = ""
+	if t.CoverOf != nil {
+		t.CoverOf.Source = id
+	}
+	for i := range t.Album.Tracks {
+		stampTrack(id, &t.Album.Tracks[i])
+	}
+}
+
+func stampTracks(id string, tracks []music.Track) {
+	for i := range tracks {
+		stampTrack(id, &tracks[i])
+	}
+}
+
+// stampValue avoids reflection on the hot track-list return types.
+func stampValue(id string, v any) bool {
+	switch x := v.(type) {
+	case **music.Playlist:
+		if *x != nil {
+			stampTracks(id, (*x).Tracks)
+		}
+		return true
+	case *[]music.Track:
+		stampTracks(id, *x)
+		return true
+	case **music.Page:
+		if *x != nil {
+			stampTracks(id, (*x).Tracks)
+		}
+		return true
+	case **music.AlbumPage:
+		if *x != nil {
+			stampTracks(id, (*x).Album.Tracks)
+			stampTracks(id, (*x).Tracks)
+		}
+		return true
+	case **music.ArtistPage:
+		if *x != nil {
+			stampTracks(id, (*x).Tracks)
+			for i := range (*x).Albums {
+				stampTracks(id, (*x).Albums[i].Tracks)
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func result[T any](ctx context.Context, p *Plugin, method string, a args) (T, error) {
 	var out T
 	err := p.callContext(ctx, method, a, &out)
@@ -84,7 +135,9 @@ func result[T any](ctx context.Context, p *Plugin, method string, a args) (T, er
 		var zero T
 		return zero, err
 	}
-	stamp(p.manifest.ID, reflect.ValueOf(&out))
+	if !stampValue(p.manifest.ID, &out) {
+		stamp(p.manifest.ID, reflect.ValueOf(&out))
+	}
 	return out, nil
 }
 
@@ -356,6 +409,10 @@ func (s library) UserPlaylists(ctx context.Context, user string) (made, saved []
 
 func (s library) Summary(ctx context.Context, id string) (*music.Playlist, error) {
 	return result[*music.Playlist](ctx, s.Plugin, "cloudy.library.summary", args{"id": id})
+}
+
+func (s library) PlaylistHead(ctx context.Context, id string, limit int) (*music.Playlist, error) {
+	return result[*music.Playlist](ctx, s.Plugin, "cloudy.library.playlistHead", args{"id": id, "limit": limit})
 }
 
 func (s library) MoveTracks(ctx context.Context, playlist string, ids []string, before string) ([]string, error) {

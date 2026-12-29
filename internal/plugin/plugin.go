@@ -646,7 +646,15 @@ func (p *Plugin) webOptions() webapi.Options {
 	if len(p.manifest.Permissions.Network)+len(local) == 0 {
 		return webapi.Options{}
 	}
-	opts := webapi.Options{Client: &http.Client{}}
+	client := &http.Client{}
+	// Keep more idle connections per host so concurrent playlist detail
+	// batches reuse connections, while leaving mock RoundTrippers intact.
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.MaxIdleConnsPerHost = max(cloned.MaxIdleConnsPerHost, 16)
+		client.Transport = cloned
+	}
+	opts := webapi.Options{Client: client}
 	if !slices.Contains(p.manifest.Permissions.Network, "*") {
 		opts.Allow = p.allow(local...)
 	}

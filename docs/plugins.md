@@ -362,6 +362,7 @@ mean:
 | | `heartMode` | `song`, `start`, `playlist` | `Track[]` |
 | `library` | `userPlaylists` | `user` | `{ made: Playlist[], saved: Playlist[] }` |
 | | `summary` | `id` | `Playlist` without tracks |
+| | `playlistHead` (optional) | `id`, `limit` | `Playlist` with metadata, full `trackIds`, and up to `limit` initial tracks |
 | | `moveTracks` | `playlist`, `ids`, `before` ("" for the end) | `string[]`, the new order |
 | | `likedIds` | `user` | `string[]` |
 | | `details` | `ids` | `Track[]`, in that order |
@@ -563,7 +564,9 @@ What `host` gives every plugin is mygo-music's: `platform`, `arch`, `dir`,
 `dataDir`, `storage`, `setting`, `t`, `language`, `removeDataDir`,
 `crypto.md5`, `crypto.aesEcbEncrypt`, `openURL`, `signInPrompt`,
 `waitForRedirect`, `webSignIn`, `spawn`, and the `network`,
-`requestHeaders` and `process` permissions.
+`requestHeaders` and `process` permissions. Cloudy also provides
+`host.parseJSON(text)` to parse JSON while quoting integer literals of 16
+or more digits outside strings so 64-bit IDs keep exact precision.
 
 Cloudy adds these, each only to a plugin that names it in `services`:
 

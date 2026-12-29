@@ -178,6 +178,13 @@ type Library interface {
 	FollowedArtists(ctx context.Context) ([]Artist, error)
 }
 
+// PlaylistHead is optional: sources that know a playlist's full TrackIDs up
+// front can answer its metadata and initial tracks in one round trip while the
+// remaining tracks hydrate through Library.Details.
+type PlaylistHead interface {
+	PlaylistHead(ctx context.Context, id string, limit int) (*Playlist, error)
+}
+
 // Threads are comments on anything with a Thread: songs, albums,
 // playlists, episodes.
 type Threads interface {

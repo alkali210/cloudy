@@ -162,6 +162,7 @@ func (p *Plugin) installHost(v *vm) error {
 		"waitForRedirect": v.native(p.waitForRedirect(v)),
 		"webSignIn":       v.native(p.webSignIn(v)),
 		"spawn":           v.native(p.spawn(v)),
+		"parseJSON":       v.native(parseJSONLongInts(v)),
 	}
 	p.services(v, host)
 	return rt.SetGlobal("host", host)
@@ -571,4 +572,80 @@ func (v *vm) native(fn moejs.NativeFunc) moejs.NativeFunc {
 		defer v.hostDepth.Add(-1)
 		return fn(r, this, args)
 	}
+}
+
+// parseJSONLongInts parses JSON while quoting integer literals of 16 or more
+// digits outside strings so 64-bit IDs keep their exact text without running
+// a JavaScript regex over multi-megabyte replies.
+func parseJSONLongInts(v *vm) native {
+	return func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		raw := []byte(moejs.Arg(args, 0).String())
+		return v.rt.ParseJSON(quoteLongJSONInts(raw))
+	}
+}
+
+// quoteLongJSONInts wraps JSON integer literals with at least 16 digits in
+// quotes, leaving strings, escapes and floating-point numbers untouched.
+func quoteLongJSONInts(src []byte) []byte {
+	var out []byte
+	last := 0
+	n := len(src)
+	for i := 0; i < n; {
+		c := src[i]
+		if c == '"' {
+			i++
+			for i < n {
+				b := src[i]
+				if b == '\\' {
+					i += 2
+					continue
+				}
+				if b == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if (c >= '0' && c <= '9') || c == '-' {
+			start := i
+			if c == '-' {
+				i++
+			}
+			digits := i
+			for i < n && src[i] >= '0' && src[i] <= '9' {
+				i++
+			}
+			numDigits := i - digits
+			isFloat := false
+			if i < n && (src[i] == '.' || src[i] == 'e' || src[i] == 'E') {
+				isFloat = true
+				for i < n {
+					b := src[i]
+					if (b >= '0' && b <= '9') || b == '.' || b == 'e' || b == 'E' || b == '+' || b == '-' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+			if !isFloat && numDigits >= 16 {
+				if out == nil {
+					out = make([]byte, 0, n+256)
+				}
+				out = append(out, src[last:start]...)
+				out = append(out, '"')
+				out = append(out, src[start:i]...)
+				out = append(out, '"')
+				last = i
+			}
+			continue
+		}
+		i++
+	}
+	if out == nil {
+		return src
+	}
+	return append(out, src[last:]...)
 }
