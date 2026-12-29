@@ -557,8 +557,9 @@ func (a *app) load(r route) {
 	case pageHome:
 		a.freshenHome()
 	case pagePlaylist:
-		if a.playlists[r.ref] == nil {
-			// Avoid competing with initial playlist loading on the plugin VM.
+		if a.playlists[r.ref] == nil && a.liked != nil {
+			// Avoid competing with initial playlist loading on the plugin VM once
+			// the initial account library has already been synced.
 			a.deferredLibrarySync = true
 			a.loadPlaylist(r.ref, false)
 		} else {

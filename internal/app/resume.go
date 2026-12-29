@@ -269,4 +269,5 @@ func (a *app) resumeList(pl *music.Playlist, i int, at time.Duration) {
 		return
 	}
 	a.pl.PlayQueueAt(pl.Tracks, i, at)
+	a.maybeAttachPlaylistQueue(pl.Tracks)
 }

@@ -15,8 +15,12 @@ import (
 // already queued move there, the others join the queue. With nothing
 // playing, the first of them starts. It returns how many it placed.
 func (p *Player) PlayNext(tracks []music.Track) int {
+	wasEmpty := len(p.queue) == 0
 	placed := p.placeNext(tracks)
 	if placed > 0 {
+		if wasEmpty {
+			p.queueGen++
+		}
 		if p.track == nil {
 			p.load(max(p.at, 0))
 		} else {
@@ -174,6 +178,7 @@ func (p *Player) ClearUpcoming() {
 	if p.radio != "" || p.feed != nil {
 		p.endRadio()
 	}
+	p.queueGen++
 	if p.track == nil || p.at < 0 || p.at >= len(p.order) {
 		p.queue, p.order, p.at = nil, nil, -1
 		p.sync()
@@ -195,6 +200,7 @@ func (p *Player) Clear() {
 	}
 	p.tellListened(false)
 	p.stop()
+	p.queueGen++
 	p.queue, p.order, p.at = nil, nil, -1
 	p.track, p.playing, p.err, p.awaiting = nil, false, "", false
 	p.lyrics, p.lyricsLoaded, p.lyricsFailed = nil, false, false

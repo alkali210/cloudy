@@ -26,6 +26,7 @@ func (p *Player) Share(tracks []music.Track, order []int, mode PlayMode, start i
 	if !keep {
 		p.endRadio()
 	}
+	p.queueGen++
 	p.queue = append([]music.Track(nil), tracks...)
 	p.order = append([]int(nil), order...)
 	p.shuffle = mode == ModeShuffle

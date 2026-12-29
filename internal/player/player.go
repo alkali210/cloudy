@@ -99,6 +99,7 @@ type Player struct {
 	feed     func(got func([]music.Track))
 	radioGen int  // counts radios, to drop what an old one gives
 	choice   int  // counts what the listener chose to play (Choice)
+	queueGen int  // counts queue replacements and clears (QueueGeneration)
 	feeding  bool // the feed is asked
 	awaiting bool // at the queue's end, for what the feed gives
 
@@ -408,6 +409,7 @@ func (p *Player) playQueue(tracks []music.Track, start int, from time.Duration) 
 		return
 	}
 	p.endRadio()
+	p.queueGen++
 	start = min(max(start, 0), len(tracks)-1)
 	p.queue = append([]music.Track(nil), tracks...)
 	p.order = make([]int, len(p.queue))
@@ -429,6 +431,9 @@ func (p *Player) AddToQueue(tracks []music.Track) int {
 	p.appendTracks(tracks)
 	added := len(p.queue) - before
 	if added > 0 {
+		if before == 0 {
+			p.queueGen++
+		}
 		if p.track == nil {
 			p.load(len(p.order) - added)
 		} else {
@@ -513,6 +518,10 @@ func (p *Player) RadioGeneration() int { return p.radioGen }
 // Choice changes as the listener chooses what to play: a queue, a song, a
 // radio. It stays as one song follows another, or is skipped to.
 func (p *Player) Choice() int { return p.choice }
+
+// QueueGeneration counts queue replacements, clears, and shared-room takeovers
+// so background playlist appends detach when the queue no longer belongs to it.
+func (p *Player) QueueGeneration() int { return p.queueGen }
 
 // refill asks the radio for more once the queue is near its end.
 func (p *Player) refill() {

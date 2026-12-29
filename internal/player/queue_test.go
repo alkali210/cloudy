@@ -123,3 +123,26 @@ func TestAppendQueue(t *testing.T) {
 		t.Fatalf("shuffle queue len = %d, want 6", len(got))
 	}
 }
+
+// Clearing the queue or switching to a shared room advances QueueGeneration so
+// background playlist appends detach from the replaced queue.
+func TestQueueGenerationAdvancesOnReplaceClearAndShare(t *testing.T) {
+	p := queued(0, 1, 2, 3)
+	g0 := p.QueueGeneration()
+	p.ClearUpcoming()
+	g1 := p.QueueGeneration()
+	if g1 <= g0 {
+		t.Fatalf("ClearUpcoming did not advance QueueGeneration: %d -> %d", g0, g1)
+	}
+	// Share with keep=true (same current track) must still advance QueueGeneration.
+	p.Share([]music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "9"}}, nil, ModeLoop, 0, 0, false)
+	g2 := p.QueueGeneration()
+	if g2 <= g1 {
+		t.Fatalf("Share(keep=true) did not advance QueueGeneration: %d -> %d", g1, g2)
+	}
+	p.Clear()
+	g3 := p.QueueGeneration()
+	if g3 <= g2 {
+		t.Fatalf("Clear did not advance QueueGeneration: %d -> %d", g2, g3)
+	}
+}

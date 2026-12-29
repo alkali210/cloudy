@@ -61,24 +61,32 @@ func sourceDetailsContext(ctx context.Context, source string, ids []string) ([]m
 	return tracks, err
 }
 
-// playlistLoad tracks an in-flight background hydration of a playlist after
-// its initial head has rendered.
-type playlistLoad struct {
+// playlistRequest groups the identity and edit-guard generations of one load.
+type playlistRequest struct {
 	ref      music.Ref
 	gen      int
 	revision int
 	order    int
-	total    int
-	cancel   context.CancelFunc
+}
+
+// playlistLoad tracks an in-flight background hydration of a playlist after
+// its initial head has rendered.
+type playlistLoad struct {
+	playlistRequest
+	total      int
+	hadLiked   bool
+	likedStale bool
+	cancel     context.CancelFunc
 }
 
 // playlistQueue links the player's current queue to a hydrating playlist so
 // arriving chunks join the queue seamlessly.
 type playlistQueue struct {
-	ref     music.Ref
-	choice  int
-	gen     int
-	account int
+	ref      music.Ref
+	choice   int
+	queueGen int
+	gen      int
+	account  int
 }
 
 // playlistHydrating reports whether ref is still loading tracks or stopped
@@ -113,34 +121,50 @@ func (a *app) listSongsInAll(tracks []music.Track) (int, bool) {
 // attachPlaylistQueue remembers that the player's current queue started from a
 // hydrating playlist so later chunks append into it.
 func (a *app) attachPlaylistQueue(ref music.Ref) {
-	if a.plLoads[ref] == nil || a.pl.Radio() != "" {
+	if a.plLoads[ref] == nil || a.pl.Radio() != "" || a.inTogether() {
 		return
 	}
 	a.plQueue = &playlistQueue{
-		ref:     ref,
-		choice:  a.pl.Choice(),
-		gen:     a.pl.RadioGeneration(),
-		account: a.accountGen,
+		ref:      ref,
+		choice:   a.pl.Choice(),
+		queueGen: a.pl.QueueGeneration(),
+		gen:      a.pl.RadioGeneration(),
+		account:  a.accountGen,
 	}
 }
 
 // maybeAttachPlaylistQueue attaches the active player queue when tracks is the
-// unfiltered, unsorted track list of an open hydrating playlist.
+// unfiltered, unsorted track list of an open hydrating playlist (including a
+// full unsorted clone returned by queueShown after an in-list search).
 func (a *app) maybeAttachPlaylistQueue(tracks []music.Track) {
 	if a.route.page != pagePlaylist || len(tracks) == 0 {
 		return
 	}
 	ref := a.route.ref
 	pl := a.playlists[ref]
-	if pl == nil || a.plLoads[ref] == nil || len(pl.Tracks) != len(tracks) || &pl.Tracks[0] != &tracks[0] {
+	if pl == nil || a.plLoads[ref] == nil || len(pl.Tracks) != len(tracks) {
 		return
 	}
-	a.attachPlaylistQueue(ref)
+	if &pl.Tracks[0] == &tracks[0] {
+		a.attachPlaylistQueue(ref)
+		return
+	}
+	v := &a.plView
+	if v.route == a.route && v.sort == 0 && v.album == "" &&
+		len(v.whole) == len(pl.Tracks) && len(v.whole) > 0 && &v.whole[0] == &pl.Tracks[0] {
+		a.attachPlaylistQueue(ref)
+	}
 }
 
 func (a *app) playlistQueueActive(ref music.Ref) bool {
 	q := a.plQueue
-	return q != nil && q.ref == ref && q.choice == a.pl.Choice() && q.gen == a.pl.RadioGeneration() && q.account == a.accountGen
+	return q != nil &&
+		q.ref == ref &&
+		q.choice == a.pl.Choice() &&
+		q.queueGen == a.pl.QueueGeneration() &&
+		q.gen == a.pl.RadioGeneration() &&
+		q.account == a.accountGen &&
+		!a.inTogether()
 }
 
 // cancelPlaylistLoad stops an active background hydration for ref.
@@ -154,6 +178,9 @@ func (a *app) cancelPlaylistLoad(ref music.Ref, markIncomplete bool) {
 			}
 			a.plIncomplete[ref] = true
 			delete(a.playlistAt, ref)
+		}
+		if len(a.plLoads) == 0 && len(a.loadingPl) == 0 {
+			a.flushDeferredLibrarySync()
 		}
 	}
 }
@@ -197,6 +224,7 @@ func (a *app) cancelAllPlaylistLoads(match func(music.Ref) bool) {
 // askPlaylistProgressive runs Phase 1 (head) and Phase 2 (background detail
 // hydration), falling back to fetchPlaylist when the source lacks PlaylistHead.
 func (a *app) askPlaylistProgressive(ref music.Ref, gen, revision, order int) {
+	req := playlistRequest{ref: ref, gen: gen, revision: revision, order: order}
 	a.cancelIdlePlaylistLoads(ref)
 	ends := a.loginEnds()
 	existing := a.playlists[ref]
@@ -219,16 +247,17 @@ func (a *app) askPlaylistProgressive(ref music.Ref, gen, revision, order int) {
 		if errors.Is(err, music.ErrUnsupported) || errors.Is(err, music.ErrNoSource) {
 			// Source does not support progressive head loading: use the monolithic path.
 			pl, fullErr := fetchPlaylist(ref)
-			a.post(func() { a.finishMonolithicPlaylist(gen, revision, order, ref, pl, fullErr) })
+			a.post(func() { a.finishMonolithicPlaylist(req, pl, fullErr) })
 			return
 		}
 		if err != nil {
-			a.post(func() { a.finishMonolithicPlaylist(gen, revision, order, ref, nil, err) })
+			a.post(func() { a.finishMonolithicPlaylist(req, nil, err) })
 			return
 		}
 		// If the source returned TrackIDs but no initial tracks at all, fetch
 		// the first page before leaving the skeleton so the page never flashes empty.
 		var preFetched map[string]music.Track
+		initialConsumed := len(head.Tracks)
 		if len(head.Tracks) == 0 && len(head.TrackIDs) > 0 && len(reuse) == 0 {
 			firstCount := min(len(head.TrackIDs), playlistHeadLimit)
 			firstIDs := dedupeIDs(head.TrackIDs[:firstCount])
@@ -237,7 +266,7 @@ func (a *app) askPlaylistProgressive(ref music.Ref, gen, revision, order int) {
 			firstTracks, derr := fetchPlaylistDetails(pctx, ref.Source, firstIDs)
 			pstop()
 			pcancel()
-			if derr == nil && len(firstTracks) > 0 {
+			if derr == nil {
 				preFetched = make(map[string]music.Track, len(firstTracks))
 				for i := range firstTracks {
 					preFetched[firstTracks[i].ID] = firstTracks[i]
@@ -247,61 +276,75 @@ func (a *app) askPlaylistProgressive(ref music.Ref, gen, revision, order int) {
 						head.Tracks = append(head.Tracks, tr)
 					}
 				}
+				initialConsumed = firstCount
 			}
 		}
 		a.post(func() {
-			a.playlistHeadAnswered(gen, revision, order, ref, head, reuse, preFetched)
+			a.playlistHeadAnswered(req, head, reuse, preFetched, initialConsumed)
 		})
 	}()
 }
 
-func (a *app) finishMonolithicPlaylist(gen, revision, order int, ref music.Ref, pl *music.Playlist, err error) {
-	if gen == a.accountGen && a.playlists[ref] != nil && (order != a.orderRevision || a.orderEdits[ref] != nil) {
-		delete(a.loadingPl, ref)
-		a.playWanted(ref)
-		return
+// playlistEditStale drops a reply overtaken by a local reorder or heart edit,
+// returning true when the caller should stop processing it.
+func (a *app) playlistEditStale(req playlistRequest) bool {
+	if a.playlists[req.ref] != nil && (req.order != a.orderRevision || a.orderEdits[req.ref] != nil) {
+		delete(a.loadingPl, req.ref)
+		a.playWanted(req.ref)
+		a.flushDeferredLibrarySync()
+		return true
 	}
-	if gen == a.accountGen && revision != a.likeRevision && a.isLikedPlaylist(ref) {
-		delete(a.loadingPl, ref)
-		if a.playlists[ref] == nil {
-			a.askPlaylist(ref)
+	if req.revision != a.likeRevision && a.isLikedPlaylist(req.ref) {
+		delete(a.loadingPl, req.ref)
+		if a.playlists[req.ref] == nil {
+			a.askPlaylist(req.ref)
 		} else {
-			a.playWanted(ref)
+			a.playWanted(req.ref)
+			a.flushDeferredLibrarySync()
 		}
+		return true
+	}
+	return false
+}
+
+func (a *app) finishMonolithicPlaylist(req playlistRequest, pl *music.Playlist, err error) {
+	if req.gen != a.accountGen {
 		return
 	}
-	a.playlistAnswered(gen, ref, pl, err)
+	if a.playlistEditStale(req) {
+		return
+	}
+	a.playlistAnswered(req.gen, req.ref, pl, err)
 	a.flushDeferredLibrarySync()
 }
 
-func (a *app) playlistHeadAnswered(gen, revision, order int, ref music.Ref, head *music.Playlist, reuse, preFetched map[string]music.Track) {
-	if gen != a.accountGen {
+func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, reuse, preFetched map[string]music.Track, initialConsumed int) {
+	if req.gen != a.accountGen {
 		return
 	}
-	if a.playlists[ref] != nil && (order != a.orderRevision || a.orderEdits[ref] != nil) {
-		delete(a.loadingPl, ref)
-		a.playWanted(ref)
-		return
-	}
-	if revision != a.likeRevision && a.isLikedPlaylist(ref) {
-		delete(a.loadingPl, ref)
-		if a.playlists[ref] == nil {
-			a.askPlaylist(ref)
-		} else {
-			a.playWanted(ref)
-		}
+	if a.playlistEditStale(req) {
 		return
 	}
 
+	ref := req.ref
 	delete(a.loadingPl, ref)
+	wasIncomplete := a.plIncomplete[ref]
 	a.cancelPlaylistLoad(ref, false)
 	delete(a.plIncomplete, ref)
 
 	allIDs := head.TrackIDs
 	head.Tracks = withPrivileges(head.Tracks, a.privKnown)
 
-	// In-memory refresh fast path: if we already have all (or most) tracks in
-	// memory, rebuild the full list immediately without shrinking the UI.
+	var cached map[string]music.Track
+	headHydrated := len(head.Tracks) == 0 || preFetched != nil
+	if preFetched != nil {
+		cached = preFetched
+	}
+
+	// In-memory refresh fast path: if we already have all tracks in memory,
+	// rebuild immediately; for complete cached playlists, fetch only missing
+	// IDs without shrinking the UI. Incomplete playlists stay on the streaming
+	// hydration path so progress updates and AppendQueue keep working.
 	if len(reuse) > 0 && len(allIDs) > 0 {
 		headByID := make(map[string]music.Track, len(head.Tracks))
 		for i := range head.Tracks {
@@ -335,11 +378,27 @@ func (a *app) playlistHeadAnswered(gen, revision, order int, ref music.Ref, head
 			a.flushDeferredLibrarySync()
 			return
 		}
-		// Keep existing tracks visible while fetching only missing IDs if all
-		// tracks of the existing list are still present; otherwise hydrate normally.
-		if len(rebuilt) >= len(head.Tracks) {
-			a.hydrateRefreshDiff(gen, revision, order, ref, head, reuse, headByID, missing)
+		if !wasIncomplete && len(rebuilt) >= len(head.Tracks) {
+			a.hydrateRefreshDiff(req, head, reuse, headByID, missing)
 			return
+		}
+		// Resume an incomplete playlist progressively while reusing tracks
+		// already hydrated in memory.
+		prefix := make([]music.Track, 0, len(reuse))
+		for _, id := range allIDs {
+			tr, ok := reuse[id]
+			if !ok {
+				break
+			}
+			prefix = append(prefix, tr)
+		}
+		if len(prefix) >= len(head.Tracks) {
+			head.Tracks = withPrivileges(prefix, a.privKnown)
+			initialConsumed = len(prefix)
+			cached = reuse
+			headHydrated = len(prefix) > playlistHeadLimit
+		} else {
+			cached = reuse
 		}
 	}
 
@@ -361,12 +420,10 @@ func (a *app) playlistHeadAnswered(gen, revision, order int, ref music.Ref, head
 	// account-aware privileges on the initial head tracks.
 	ctx, cancel := context.WithCancel(context.Background())
 	load := &playlistLoad{
-		ref:      ref,
-		gen:      gen,
-		revision: revision,
-		order:    order,
-		total:    len(allIDs),
-		cancel:   cancel,
+		playlistRequest: req,
+		total:           len(allIDs),
+		hadLiked:        a.liked != nil,
+		cancel:          cancel,
 	}
 	if a.plLoads == nil {
 		a.plLoads = map[music.Ref]*playlistLoad{}
@@ -386,20 +443,19 @@ func (a *app) playlistHeadAnswered(gen, revision, order int, ref music.Ref, head
 	}
 	idsCopy := slices.Clone(allIDs)
 	ends := a.loginEnds()
-	go a.runPlaylistHydration(ctx, ends, load, head, idsCopy, headCount, headByID, preFetched)
+	go a.runPlaylistHydration(ctx, ends, load, head, idsCopy, initialConsumed, headCount, headHydrated, headByID, cached)
 }
 
 // hydrateRefreshDiff fetches only IDs missing from an already-loaded in-memory
 // playlist and swaps the refreshed track list in once they arrive.
-func (a *app) hydrateRefreshDiff(gen, revision, order int, ref music.Ref, head *music.Playlist, reuse, headByID map[string]music.Track, missing []string) {
+func (a *app) hydrateRefreshDiff(req playlistRequest, head *music.Playlist, reuse, headByID map[string]music.Track, missing []string) {
+	ref := req.ref
 	ctx, cancel := context.WithCancel(context.Background())
 	load := &playlistLoad{
-		ref:      ref,
-		gen:      gen,
-		revision: revision,
-		order:    order,
-		total:    len(head.TrackIDs),
-		cancel:   cancel,
+		playlistRequest: req,
+		total:           len(head.TrackIDs),
+		hadLiked:        a.liked != nil,
+		cancel:          cancel,
 	}
 	if a.plLoads == nil {
 		a.plLoads = map[music.Ref]*playlistLoad{}
@@ -411,7 +467,7 @@ func (a *app) hydrateRefreshDiff(gen, revision, order int, ref music.Ref, head *
 		defer cancel()
 		stop := cancelOnDone(ends, cancel)
 		defer stop()
-		fetched := fetchDetailsParallel(ctx, ref.Source, missing)
+		fetched, anyFailed := fetchDetailsParallel(ctx, ref.Source, missing)
 		if ctx.Err() != nil {
 			return
 		}
@@ -430,22 +486,33 @@ func (a *app) hydrateRefreshDiff(gen, revision, order int, ref music.Ref, head *
 			}
 		}
 		a.post(func() {
-			if a.accountGen != gen || a.plLoads[ref] != load {
+			if a.accountGen != req.gen || a.plLoads[ref] != load {
 				return
 			}
 			delete(a.plLoads, ref)
-			if order != a.orderRevision || a.orderEdits[ref] != nil {
+			if req.order != a.orderRevision || a.orderEdits[ref] != nil {
+				a.flushDeferredLibrarySync()
 				return
 			}
-			if revision != a.likeRevision && a.isLikedPlaylist(ref) {
+			if req.revision != a.likeRevision && a.isLikedPlaylist(ref) {
+				a.flushDeferredLibrarySync()
 				return
 			}
 			head.Tracks = withPrivileges(tracks, a.privKnown)
 			a.playlists[ref] = head
-			if a.playlistAt == nil {
-				a.playlistAt = map[music.Ref]time.Time{}
+			if anyFailed {
+				if a.plIncomplete == nil {
+					a.plIncomplete = map[music.Ref]bool{}
+				}
+				a.plIncomplete[ref] = true
+				delete(a.playlistAt, ref)
+			} else {
+				delete(a.plIncomplete, ref)
+				if a.playlistAt == nil {
+					a.playlistAt = map[music.Ref]time.Time{}
+				}
+				a.playlistAt[ref] = time.Now()
 			}
-			a.playlistAt[ref] = time.Now()
 			a.playWanted(ref)
 			a.flushDeferredLibrarySync()
 		})
@@ -460,49 +527,71 @@ func (a *app) runPlaylistHydration(
 	load *playlistLoad,
 	pl *music.Playlist,
 	allIDs []string,
+	initialConsumed int,
 	headCount int,
+	headHydrated bool,
 	headByID map[string]music.Track,
-	preFetched map[string]music.Track,
+	cached map[string]music.Track,
 ) {
 	defer load.cancel()
 	stop := cancelOnDone(ends, load.cancel)
 	defer stop()
 
 	// Build unique IDs in first-appearance order, skipping IDs already fetched
-	// via EAPI during the empty-head fallback.
-	unique := make([]string, 0, len(allIDs))
-	seen := make(map[string]bool, len(allIDs))
-	for _, id := range allIDs {
-		if id == "" || seen[id] {
-			continue
+	// with full privileges unless we still need privilege refresh for the head.
+	headNeedPriv := map[string]bool{}
+	if !headHydrated {
+		for i := range min(initialConsumed, len(allIDs)) {
+			if id := allIDs[i]; id != "" {
+				headNeedPriv[id] = true
+			}
 		}
-		seen[id] = true
-		if _, ok := preFetched[id]; ok {
+	}
+	unique := make([]string, 0, len(allIDs))
+	for _, id := range dedupeIDs(allIDs) {
+		if _, ok := cached[id]; ok && !headNeedPriv[id] {
 			continue
 		}
 		unique = append(unique, id)
 	}
 
 	if len(unique) == 0 {
-		a.post(func() { a.finishPlaylistLoad(load, pl, false) })
+		var trailing []music.Track
+		if initialConsumed < len(allIDs) {
+			trailing = make([]music.Track, 0, len(allIDs)-initialConsumed)
+			for i := initialConsumed; i < len(allIDs); i++ {
+				id := allIDs[i]
+				if d, ok := cached[id]; ok {
+					if orig, had := headByID[id]; had {
+						trailing = append(trailing, mergeTrackPrivilege(orig, d))
+					} else {
+						trailing = append(trailing, d)
+					}
+				} else if orig, had := headByID[id]; had {
+					trailing = append(trailing, orig)
+				}
+			}
+		}
+		a.post(func() {
+			if len(trailing) > 0 {
+				a.applyPlaylistChunk(load, pl, nil, trailing)
+			}
+			a.finishPlaylistLoad(load, pl, false)
+		})
 		return
 	}
 
 	// Partition unique IDs into batches of playlistDetailChunk, tracking the
 	// contiguous prefix of allIDs whose unique IDs are all assigned to batches <= b.
-	var batches [][]string
+	batches := chunkIDs(unique, playlistDetailChunk)
 	batchOf := make(map[string]int, len(unique))
-	for i := 0; i < len(unique); i += playlistDetailChunk {
-		b := len(batches)
-		end := min(i+playlistDetailChunk, len(unique))
-		chunk := unique[i:end]
-		batches = append(batches, chunk)
+	for b, chunk := range batches {
 		for _, id := range chunk {
 			batchOf[id] = b
 		}
 	}
 	// prefixEnd[b] is the largest index k in allIDs such that every ID in
-	// allIDs[:k] belongs to batches <= b (or preFetched).
+	// allIDs[:k] belongs to batches <= b (or cached).
 	prefixEnd := make([]int, len(batches))
 	maxBatch := 0
 	for i, id := range allIDs {
@@ -518,106 +607,79 @@ func (a *app) runPlaylistHydration(
 	}
 
 	var mu sync.Mutex
-	fetched := make(map[string]music.Track, len(unique)+len(preFetched))
-	for k, v := range preFetched {
+	fetched := make(map[string]music.Track, len(unique)+len(cached))
+	for k, v := range cached {
 		fetched[k] = v
 	}
 	done := make([]bool, len(batches))
 	readyBatch := -1
-	emitted := headCount
-	headHydrated := headCount == 0 || len(preFetched) > 0
+	emitted := initialConsumed
 	anyFailed := false
 
 	// headBatch is the highest batch index needed to refresh privileges of head.
 	headBatch := 0
-	for i := range min(headCount, len(allIDs)) {
+	for i := range min(initialConsumed, len(allIDs)) {
 		if b, ok := batchOf[allIDs[i]]; ok && b > headBatch {
 			headBatch = b
 		}
 	}
 
-	nextIdx := 0
-	workerCount := min(playlistDetailWorkers, len(batches))
-	var wg sync.WaitGroup
-	for range workerCount {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				mu.Lock()
-				if ctx.Err() != nil || nextIdx >= len(batches) {
-					mu.Unlock()
-					return
-				}
-				b := nextIdx
-				nextIdx++
-				mu.Unlock()
+	runDetailBatches(ctx, load.ref.Source, batches, func(b int, tracks []music.Track, err error) {
+		mu.Lock()
+		if err != nil {
+			anyFailed = true
+		} else {
+			for i := range tracks {
+				fetched[tracks[i].ID] = tracks[i]
+			}
+		}
+		done[b] = true
 
-				bctx, bcancel := context.WithTimeout(ctx, 30*time.Second)
-				tracks, err := fetchPlaylistDetails(bctx, load.ref.Source, batches[b])
-				bcancel()
-				if ctx.Err() != nil {
-					return
-				}
+		// Advance contiguous ready batches.
+		for readyBatch+1 < len(batches) && done[readyBatch+1] {
+			readyBatch++
+		}
 
-				mu.Lock()
-				if err != nil {
-					anyFailed = true
-				} else {
-					for i := range tracks {
-						fetched[tracks[i].ID] = tracks[i]
-					}
-				}
-				done[b] = true
-
-				// Advance contiguous ready batches.
-				for readyBatch+1 < len(batches) && done[readyBatch+1] {
-					readyBatch++
-				}
-
-				var privUpdates map[string]music.Track
-				if !headHydrated && readyBatch >= headBatch {
-					headHydrated = true
-					privUpdates = make(map[string]music.Track, headCount)
-					for i := range min(headCount, len(allIDs)) {
-						id := allIDs[i]
-						if d, ok := fetched[id]; ok {
-							privUpdates[id] = d
-						}
-					}
-				}
-
-				var appendTracks []music.Track
-				if readyBatch >= 0 {
-					target := prefixEnd[readyBatch]
-					if target > emitted {
-						appendTracks = make([]music.Track, 0, target-emitted)
-						for i := emitted; i < target; i++ {
-							id := allIDs[i]
-							if d, ok := fetched[id]; ok {
-								if orig, had := headByID[id]; had {
-									appendTracks = append(appendTracks, mergeTrackPrivilege(orig, d))
-								} else {
-									appendTracks = append(appendTracks, d)
-								}
-							} else if orig, had := headByID[id]; had {
-								appendTracks = append(appendTracks, orig)
-							}
-						}
-						emitted = target
-					}
-				}
-				mu.Unlock()
-
-				if len(privUpdates) > 0 || len(appendTracks) > 0 {
-					a.post(func() {
-						a.applyPlaylistChunk(load, pl, privUpdates, appendTracks)
-					})
+		var privUpdates map[string]music.Track
+		if !headHydrated && readyBatch >= headBatch {
+			headHydrated = true
+			privUpdates = make(map[string]music.Track, headCount)
+			for i := range min(initialConsumed, len(allIDs)) {
+				id := allIDs[i]
+				if d, ok := fetched[id]; ok {
+					privUpdates[id] = d
 				}
 			}
-		}()
-	}
-	wg.Wait()
+		}
+
+		var appendTracks []music.Track
+		if readyBatch >= 0 {
+			target := prefixEnd[readyBatch]
+			if target > emitted {
+				appendTracks = make([]music.Track, 0, target-emitted)
+				for i := emitted; i < target; i++ {
+					id := allIDs[i]
+					if d, ok := fetched[id]; ok {
+						if orig, had := headByID[id]; had {
+							appendTracks = append(appendTracks, mergeTrackPrivilege(orig, d))
+						} else {
+							appendTracks = append(appendTracks, d)
+						}
+					} else if orig, had := headByID[id]; had {
+						appendTracks = append(appendTracks, orig)
+					}
+				}
+				emitted = target
+			}
+		}
+		mu.Unlock()
+
+		if len(privUpdates) > 0 || len(appendTracks) > 0 {
+			a.post(func() {
+				a.applyPlaylistChunk(load, pl, privUpdates, appendTracks)
+			})
+		}
+	})
 	if ctx.Err() != nil {
 		return
 	}
@@ -647,10 +709,11 @@ func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, privUpd
 		if changed {
 			tracks = updated
 			a.pl.Retrack(func(t *music.Track) {
-				if t.Source == load.ref.Source {
-					if d, ok := privUpdates[t.ID]; ok {
-						*t = mergeTrackPrivilege(*t, d)
-					}
+				if t.IsEpisode() || t.LocalPath != "" || t.Source != load.ref.Source {
+					return
+				}
+				if d, ok := privUpdates[t.ID]; ok {
+					*t = mergeTrackPrivilege(*t, d)
 				}
 			})
 		}
@@ -665,10 +728,21 @@ func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, privUpd
 			filtered := make([]music.Track, 0, len(more))
 			for i := range more {
 				r := more[i].Ref()
-				if a.liked[r] && !have[r] {
-					have[r] = true
-					filtered = append(filtered, more[i])
+				if have[r] {
+					continue
 				}
+				if load.hadLiked {
+					if !a.liked[r] {
+						continue
+					}
+				} else {
+					load.likedStale = true
+					if e := a.likeEdits[r]; e != nil && !e.desired {
+						continue
+					}
+				}
+				have[r] = true
+				filtered = append(filtered, more[i])
 			}
 			more = filtered
 		}
@@ -706,12 +780,17 @@ func (a *app) finishPlaylistLoad(load *playlistLoad, pl *music.Playlist, incompl
 				a.plIncomplete = map[music.Ref]bool{}
 			}
 			a.plIncomplete[load.ref] = true
+			delete(a.playlistAt, load.ref)
 		} else {
 			delete(a.plIncomplete, load.ref)
-			if a.playlistAt == nil {
-				a.playlistAt = map[music.Ref]time.Time{}
+			if load.likedStale {
+				delete(a.playlistAt, load.ref)
+			} else {
+				if a.playlistAt == nil {
+					a.playlistAt = map[music.Ref]time.Time{}
+				}
+				a.playlistAt[load.ref] = time.Now()
 			}
-			a.playlistAt[load.ref] = time.Now()
 		}
 	}
 	a.flushDeferredLibrarySync()
@@ -742,15 +821,27 @@ func mergeTrackPrivilege(orig, detail music.Track) music.Track {
 	return orig
 }
 
-// fetchDetailsParallel fetches details for ids in bounded concurrent batches.
-func fetchDetailsParallel(ctx context.Context, source string, ids []string) map[string]music.Track {
-	out := make(map[string]music.Track, len(ids))
+// chunkIDs slices ids into fixed-size batches.
+func chunkIDs(ids []string, size int) [][]string {
 	if len(ids) == 0 {
-		return out
+		return nil
 	}
-	var batches [][]string
-	for i := 0; i < len(ids); i += playlistDetailChunk {
-		batches = append(batches, ids[i:min(i+playlistDetailChunk, len(ids))])
+	batches := make([][]string, 0, (len(ids)+size-1)/size)
+	for i := 0; i < len(ids); i += size {
+		batches = append(batches, ids[i:min(i+size, len(ids))])
+	}
+	return batches
+}
+
+// runDetailBatches runs fetchPlaylistDetails across bounded concurrent workers.
+func runDetailBatches(
+	ctx context.Context,
+	source string,
+	batches [][]string,
+	onBatch func(index int, tracks []music.Track, err error),
+) {
+	if len(batches) == 0 {
+		return
 	}
 	var mu sync.Mutex
 	next := 0
@@ -765,25 +856,45 @@ func fetchDetailsParallel(ctx context.Context, source string, ids []string) map[
 					mu.Unlock()
 					return
 				}
-				batch := batches[next]
+				b := next
 				next++
 				mu.Unlock()
+
 				bctx, bcancel := context.WithTimeout(ctx, 30*time.Second)
-				tracks, err := fetchPlaylistDetails(bctx, source, batch)
+				tracks, err := fetchPlaylistDetails(bctx, source, batches[b])
 				bcancel()
-				if err != nil || ctx.Err() != nil {
-					continue
+				if ctx.Err() != nil {
+					return
 				}
-				mu.Lock()
-				for i := range tracks {
-					out[tracks[i].ID] = tracks[i]
-				}
-				mu.Unlock()
+				onBatch(b, tracks, err)
 			}
 		}()
 	}
 	wg.Wait()
-	return out
+}
+
+// fetchDetailsParallel fetches details for ids in bounded concurrent batches,
+// reporting whether any batch failed.
+func fetchDetailsParallel(ctx context.Context, source string, ids []string) (map[string]music.Track, bool) {
+	out := make(map[string]music.Track, len(ids))
+	if len(ids) == 0 {
+		return out, false
+	}
+	batches := chunkIDs(ids, playlistDetailChunk)
+	var mu sync.Mutex
+	anyFailed := false
+	runDetailBatches(ctx, source, batches, func(_ int, tracks []music.Track, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			anyFailed = true
+			return
+		}
+		for i := range tracks {
+			out[tracks[i].ID] = tracks[i]
+		}
+	})
+	return out, anyFailed
 }
 
 func dedupeIDs(ids []string) []string {
