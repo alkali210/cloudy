@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -50,14 +51,15 @@ func autoScrollDir(dy float32) int {
 }
 
 type listAutoScroll struct {
-	l       *trackList
-	active  *ui.Signal[bool]
-	dir     *ui.Signal[int]
-	origin  ui.Point
-	pointer ui.Point
-	held    bool // initial middle button is still down
-	dragged bool // pointer moved out of deadzone while held
-	loop    *ui.FrameLoop
+	l            *trackList
+	active       *ui.Signal[bool]
+	dir          *ui.Signal[int]
+	origin       ui.Point
+	pointer      ui.Point
+	held         bool // initial middle button is still down
+	dragged      bool // pointer moved out of deadzone while held
+	suppressLink bool // blocks RichText Link OnClick triggered by a middle release
+	loop         *ui.FrameLoop
 }
 
 // setupAutoScroll wires middle-click continuous scrolling onto l.
@@ -77,13 +79,31 @@ func (l *trackList) setupAutoScroll() {
 			as.stop()
 			return false
 		}
-		if speed := autoScrollSpeed(as.pointer.Y - as.origin.Y); speed != 0 {
-			dt := float32(min(f.Delta.Seconds(), 0.05))
-			if dt > 0 {
-				l.list.ScrollBy(speed * dt)
+		speed := autoScrollSpeed(as.pointer.Y - as.origin.Y)
+		if speed == 0 {
+			return false
+		}
+		dt := float32(min(f.Delta.Seconds(), 0.05))
+		if dt > 0 {
+			if !l.list.ScrollBy(speed * dt) {
+				return false
 			}
 		}
-		return true
+		return as.canScroll(speed)
+	})
+
+	// Resume scrolling if the list grows (e.g. progressive hydration) while
+	// auto-scroll was paused at the bottom boundary.
+	ui.Watch(func() float32 {
+		maxY := a.pageScroll.MaxY()
+		if !as.active.Get() {
+			return -1
+		}
+		return maxY
+	}, func(maxY, _ float32) {
+		if maxY > 0 && as.canScroll(autoScrollSpeed(as.pointer.Y-as.origin.Y)) {
+			as.loop.Start()
+		}
 	})
 
 	a.trackAutoScroll = as
@@ -121,43 +141,48 @@ func (l *trackList) setupAutoScroll() {
 				return false
 			}).OverlayShortcut(0, ui.KeyEscape, as.stop)
 
-			badge := ui.Column().PassThrough(true).Label("自动滚动锚点")
-			a.pane(badge, 20, false).Style(
-				s.Position(s.Absolute),
-				s.Left(as.origin.X-autoScrollBadge/2),
-				s.Top(as.origin.Y-autoScrollBadge/2),
-				square(autoScrollBadge),
-				centered,
-				s.Gap(1),
-				s.Radius(999),
-				s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Spread: -3, Color: s.RGBA(0, 0, 0, 0.28)}),
-			)
-			if a.motion != motionOff {
-				badge.Style(
-					s.Enter(s.Opacity(0), s.Scale(0.7)),
-					s.Exit(s.Opacity(0), s.Scale(0.7)),
-					ui.Animate(&ui.Transition{Animation: motionFast, Opacity: true, Pose: true}),
+			// Place the origin badge inside box and make its entire subtree
+			// pass-through so wheeling or clicking right on the badge still
+			// routes to box and exits auto-scroll.
+			box.Children(func() {
+				badge := ui.Column().PassThrough(true).Label("自动滚动锚点")
+				a.pane(badge, 20, false).Style(
+					s.Position(s.Absolute),
+					s.Left(as.origin.X-autoScrollBadge/2),
+					s.Top(as.origin.Y-autoScrollBadge/2),
+					square(autoScrollBadge),
+					centered,
+					s.Gap(1),
+					s.Radius(999),
+					s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Spread: -3, Color: s.RGBA(0, 0, 0, 0.28)}),
 				)
-			}
-			badge.Children(func() {
-				ui.Icon(iconUp).Style(square(10), s.TextColor(func() s.Color {
-					if as.dir.Get() < 0 {
-						return a.pal.accent
-					}
-					return ink.muted
-				}))
-				ui.Box().Style(square(4), s.Radius(999), s.Background(func() s.Color {
-					if as.dir.Get() == 0 {
-						return ink.text
-					}
-					return ink.faint
-				}))
-				ui.Icon(iconDown).Style(square(10), s.TextColor(func() s.Color {
-					if as.dir.Get() > 0 {
-						return a.pal.accent
-					}
-					return ink.muted
-				}))
+				if a.motion != motionOff {
+					badge.Style(
+						s.Enter(s.Opacity(0), s.Scale(0.7)),
+						s.Exit(s.Opacity(0), s.Scale(0.7)),
+						ui.Animate(&ui.Transition{Animation: motionFast, Opacity: true, Pose: true}),
+					)
+				}
+				badge.Children(func() {
+					ui.Icon(iconUp).PassThrough(true).Style(square(10), s.TextColor(func() s.Color {
+						if as.dir.Get() < 0 {
+							return a.pal.accent
+						}
+						return ink.muted
+					}))
+					ui.Box().PassThrough(true).Style(square(4), s.Radius(999), s.Background(func() s.Color {
+						if as.dir.Get() == 0 {
+							return ink.text
+						}
+						return ink.faint
+					}))
+					ui.Icon(iconDown).PassThrough(true).Style(square(10), s.TextColor(func() s.Color {
+						if as.dir.Get() > 0 {
+							return a.pal.accent
+						}
+						return ink.muted
+					}))
+				})
 			})
 		})
 	})
@@ -174,6 +199,54 @@ func (l *trackList) autoScrollOn(el ui.Element) {
 			l.auto.onMiddle(ev)
 		}
 	})
+}
+
+// autoScrollOnRichText handles middle clicks on a RichText containing links,
+// suppressing the underlying link's OnClick on middle release while keeping
+// primary-button navigation untouched.
+func (l *trackList) autoScrollOnRichText(el ui.Element) {
+	if l.auto == nil {
+		return
+	}
+	el.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Button == 2 {
+			l.auto.onMiddle(ev)
+			if ev.Kind == ui.PointerRelease {
+				b := el.LayoutBounds()
+				if ev.X >= 0 && ev.Y >= 0 && ev.X <= b.W && ev.Y <= b.H {
+					l.auto.suppressLink = true
+					if l.a.win != nil {
+						mygo.RunOnMain(func() { l.auto.suppressLink = false })
+					}
+				}
+			}
+			return
+		}
+		if ev.Kind == ui.PointerPress {
+			l.auto.suppressLink = false
+		}
+	})
+}
+
+// consumeLinkSuppress reports whether a RichText link click came from a middle
+// button release and clears the flag.
+func (as *listAutoScroll) consumeLinkSuppress() bool {
+	if !as.suppressLink {
+		return false
+	}
+	as.suppressLink = false
+	return true
+}
+
+func (as *listAutoScroll) canScroll(speed float32) bool {
+	if speed == 0 {
+		return false
+	}
+	sc := as.l.a.pageScroll
+	if speed < 0 {
+		return sc.Y() > 0.5
+	}
+	return sc.Y() < sc.MaxY()-0.5
 }
 
 func (as *listAutoScroll) onMiddle(ev ui.PointerEvent) {
@@ -199,7 +272,6 @@ func (as *listAutoScroll) onMiddle(ev ui.PointerEvent) {
 		as.dragged = false
 		as.dir.Set(0)
 		as.active.Set(true)
-		as.loop.Start()
 	case ui.PointerMove:
 		if as.held && as.active.Peek() {
 			as.move(ev.Window)
@@ -228,11 +300,15 @@ func (as *listAutoScroll) move(p ui.Point) {
 	if as.dir.Peek() != d {
 		as.dir.Set(d)
 	}
+	if as.active.Peek() && as.canScroll(autoScrollSpeed(p.Y-as.origin.Y)) {
+		as.loop.Start()
+	}
 }
 
 func (as *listAutoScroll) stop() {
 	as.held = false
 	as.dragged = false
+	as.suppressLink = false
 	as.dir.Set(0)
 	if as.active.Peek() {
 		as.active.Set(false)

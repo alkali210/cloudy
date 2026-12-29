@@ -153,6 +153,7 @@ type app struct {
 	likeRevision   int                      // local edits newer than a personal-data request
 	likeBatches    int                      // bulk requests still being sent
 	orderEdits     map[music.Ref]*orderEdit // the moves of songs in playlists on their way
+	orderRevs      map[music.Ref]int        // per-playlist order edit revisions
 	songDrag       songDrag
 	orderGlide     int // counts the times the list was asked to glide to its songs, to be ordered
 	orderRevision  int // counts the moves of songs
@@ -187,6 +188,8 @@ type app struct {
 	loadingPl           map[music.Ref]bool
 	plLoads             map[music.Ref]*playlistLoad
 	plIncomplete        map[music.Ref]bool
+	plPrivPending       map[music.Ref]bool
+	plReqGen            map[music.Ref]int
 	plQueue             *playlistQueue
 	deferredLibrarySync bool
 	plErr               map[music.Ref]string

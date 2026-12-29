@@ -86,12 +86,13 @@ type Player struct {
 	fx        atomic.Pointer[Effects] // the effects, which every track's sound goes through
 	fxGlide   atomic.Bool             // the effects asked for glide to what they are
 
-	queue   []music.Track
-	order   []int // the queue's indices in play order: shuffled or not
-	at      int   // where in order the current track is, -1 for none
-	shuffle bool
-	repeat  RepeatMode
-	volume  float64
+	queue      []music.Track
+	order      []int // the queue's indices in play order: shuffled or not
+	at         int   // where in order the current track is, -1 for none
+	pinnedNext int   // explicit PlayNext tracks right after at to keep ahead of shuffle appends
+	shuffle    bool
+	repeat     RepeatMode
+	volume     float64
 
 	// A radio goes on with the tracks its feed gives, as the queue nears
 	// its end, for as long as nothing else is played.
@@ -410,6 +411,7 @@ func (p *Player) playQueue(tracks []music.Track, start int, from time.Duration) 
 	}
 	p.endRadio()
 	p.queueGen++
+	p.pinnedNext = 0
 	start = min(max(start, 0), len(tracks)-1)
 	p.queue = append([]music.Track(nil), tracks...)
 	p.order = make([]int, len(p.queue))
@@ -583,6 +585,7 @@ func (p *Player) shuffleOrder(first int) {
 
 func (p *Player) ToggleShuffle() {
 	p.shuffle = !p.shuffle
+	p.pinnedNext = 0
 	if len(p.order) == 0 {
 		return
 	}
@@ -1177,6 +1180,11 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 		}
 	}
 	p.cancelLoad = cancel
+	if p.track != nil && at > p.at && at-p.at <= p.pinnedNext {
+		p.pinnedNext -= at - p.at
+	} else {
+		p.pinnedNext = 0
+	}
 	p.at = at
 	t := p.queue[p.order[at]]
 	p.track = &t

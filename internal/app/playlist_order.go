@@ -111,7 +111,7 @@ func (a *app) moveSongs(ref music.Ref, songs []string, before string) {
 	if !reorderTracks(pl, songs, before) {
 		return
 	}
-	a.orderRevision++
+	a.bumpOrderRev(ref)
 	if a.playlistAt == nil {
 		a.playlistAt = map[music.Ref]time.Time{}
 	}
@@ -179,7 +179,7 @@ func (a *app) moveAnswered(ref music.Ref, e *orderEdit, order []string, err erro
 		delete(a.orderEdits, ref)
 		if pl != nil {
 			pl.Tracks = inOrderOf(pl.Tracks, e.before)
-			a.orderRevision++
+			a.bumpOrderRev(ref)
 		}
 		a.toast = "调整顺序失败，已恢复原来的顺序"
 		a.reloadOrder(ref)

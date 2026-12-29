@@ -1131,7 +1131,7 @@ func dailyRenewed(loaded, now time.Time) bool {
 func (a *app) loadPlaylist(ref music.Ref, thenPlay bool) {
 	if thenPlay {
 		a.playlistPlay = &playlistPlay{ref, a.requestPlay()}
-		if a.playlists[ref] != nil {
+		if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 && !a.plIncomplete[ref] {
 			a.playWanted(ref)
 			return
 		}
@@ -1157,7 +1157,7 @@ func (a *app) askPlaylist(ref music.Ref) {
 	a.loadingPl[ref] = true
 	delete(a.plErr, ref)
 	gen := a.accountGen
-	revision, order := a.likeRevision, a.orderRevision
+	revision, order := a.likeRevision, a.orderRevs[ref]
 	a.askPlaylistProgressive(ref, gen, revision, order)
 }
 

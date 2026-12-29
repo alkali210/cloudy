@@ -41,9 +41,21 @@ func (a *app) playWanted(ref music.Ref) {
 	if !a.wantsPlaylist(ref) {
 		return
 	}
+	pl := a.playlists[ref]
+	if pl == nil {
+		return
+	}
+	if len(pl.Tracks) == 0 {
+		// Keep the play request pending while background hydration may still
+		// populate tracks after an empty first screen; drop it once loading ends.
+		if a.plLoads[ref] == nil {
+			a.playlistPlay = nil
+		}
+		return
+	}
 	req := a.playlistPlay.req
 	a.playlistPlay = nil
-	if pl := a.playlists[ref]; pl != nil && a.acceptPlay(req) {
+	if a.acceptPlay(req) {
 		if a.togetherMultiBlockListPlay() {
 			return
 		}

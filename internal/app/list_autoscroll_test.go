@@ -242,3 +242,166 @@ func TestListAutoScrollShortListIgnored(t *testing.T) {
 		t.Fatal("non-scrollable list activated auto-scroll")
 	}
 }
+
+// Middle-clicking artist or album links in a song row starts auto-scroll
+// without navigating away, while left-clicking them still opens their pages.
+func TestListAutoScrollOnArtistAndAlbumLinks(t *testing.T) {
+	tracks := makeTracks(120)
+	for i := range tracks {
+		tracks[i].Artists = []music.Artist{{ID: "501", Name: "测试歌手"}}
+		tracks[i].Album = music.Album{ID: "601", Name: "测试专辑"}
+	}
+	a := editTestApp()
+	a.playlists[neteaseRef(10)].Tracks = tracks
+	tt := ui.NewTester(a.view, 1200, 800)
+	for range 4 {
+		tt.Advance(time.Second / 2)
+		tt.Frame()
+	}
+
+	for _, label := range []string{"测试歌手", "测试专辑"} {
+		box, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing link %q", label)
+		}
+		middleClickAt(tt, box.Center())
+		if a.route.page != pagePlaylist {
+			t.Fatalf("middle-clicking %q navigated away to page %v", label, a.route.page)
+		}
+		if _, ok := tt.Find("自动滚动锚点"); !ok {
+			t.Fatalf("middle-clicking %q did not activate auto-scroll", label)
+		}
+		tt.Key(0, ui.KeyEscape)
+		for range 12 {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+
+	// Normal left-click on artist link still navigates to the artist page.
+	if err := tt.Click("测试歌手"); err != nil {
+		t.Fatal(err)
+	}
+	if a.route.page != pageArtist || a.route.ref != neteaseRef(501) {
+		t.Fatalf("left-clicking artist link went to %+v, want artist 501", a.route)
+	}
+}
+
+// Middle-clicking a hovered song row's like button or action buttons starts
+// auto-scroll instead of being swallowed by the inner buttons.
+func TestListAutoScrollOnRowButtonsAndHeart(t *testing.T) {
+	tracks := makeTracks(120)
+	a := editTestApp()
+	a.playlists[neteaseRef(10)].Tracks = tracks
+	tt := ui.NewTester(a.view, 1200, 800)
+	for range 4 {
+		tt.Advance(time.Second / 2)
+		tt.Frame()
+	}
+	row, ok := tt.Find("曲目 02")
+	if !ok {
+		t.Fatal("missing track row")
+	}
+	// Hover the row so the heart and row action buttons appear.
+	tt.MoveTo(row.Center())
+	for range 6 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+
+	for _, label := range []string{"喜欢", "添加到歌单", "查看评论"} {
+		btn, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing hovered row button %q", label)
+		}
+		if btn.Y < row.Y || btn.Y+btn.H > row.Y+row.H+2 {
+			t.Fatalf("found %q outside hovered row: btn=%+v row=%+v", label, btn, row)
+		}
+		middleClickAt(tt, btn.Center())
+		if _, ok := tt.Find("自动滚动锚点"); !ok {
+			t.Fatalf("middle-clicking %q did not activate auto-scroll", label)
+		}
+		tt.Key(0, ui.KeyEscape)
+		for range 12 {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+		tt.MoveTo(row.Center())
+		for range 6 {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+}
+
+// Wheeling while the pointer stays directly over the auto-scroll anchor badge
+// exits auto-scroll, and resting in the deadzone or at a scroll boundary stops
+// requesting animation frames until the pointer moves or the list grows.
+func TestListAutoScrollWheelOnBadgeAndIdleFrameBudget(t *testing.T) {
+	a := editTestApp()
+	a.playlists[neteaseRef(10)].Tracks = makeTracks(40)
+	a.motion = motionOff
+	tt := ui.NewTester(a.view, 1200, 800)
+	for range 4 {
+		tt.Advance(time.Second / 2)
+		tt.Frame()
+	}
+	row, ok := tt.Find("曲目 02")
+	if !ok {
+		t.Fatal("missing track row")
+	}
+	origin := row.Center()
+	middleClickAt(tt, origin)
+	if _, ok := tt.Find("自动滚动锚点"); !ok {
+		t.Fatal("auto-scroll did not activate")
+	}
+
+	// Resting inside the deadzone must settle to zero pending frames once
+	// unrelated row hover transitions finish.
+	tt.Advance(time.Second)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("auto-scroll kept requesting frames while idle inside deadzone")
+	}
+
+	// Wheel right on top of the badge origin must dismiss auto-scroll.
+	tt.Scroll(origin, 0, -40)
+	tt.Frame()
+	if _, still := tt.Find("自动滚动锚点"); still {
+		t.Fatal("wheeling on top of anchor badge did not exit auto-scroll")
+	}
+
+	// Re-activate, scroll all the way to the bottom boundary, and confirm
+	// frames stop once the boundary is reached, then resume if the list grows.
+	middleClickAt(tt, origin)
+	tt.MoveTo(ui.Point{X: origin.X, Y: origin.Y + 300})
+	for range 120 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		if a.pageScroll.Y() >= a.pageScroll.MaxY()-0.5 {
+			break
+		}
+	}
+	// Let overlay scrollbar flash finish so only auto-scroll could keep frames alive.
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("auto-scroll kept requesting frames after hitting bottom boundary")
+	}
+	bottomY := a.pageScroll.Y()
+	if bottomY < a.pageScroll.MaxY()-1 {
+		t.Fatalf("did not reach bottom boundary: y=%v max=%v", bottomY, a.pageScroll.MaxY())
+	}
+
+	// Growing the list while still pointing downward resumes scrolling.
+	a.playlists[neteaseRef(10)].Tracks = makeTracks(120)
+	a.redraw()
+	tt.Frame()
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if a.pageScroll.Y() <= bottomY+10 {
+		t.Fatalf("auto-scroll did not resume after list grew: y=%v vs old bottom=%v", a.pageScroll.Y(), bottomY)
+	}
+}

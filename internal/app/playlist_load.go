@@ -65,34 +65,74 @@ func sourceDetailsContext(ctx context.Context, source string, ids []string) ([]m
 type playlistRequest struct {
 	ref      music.Ref
 	gen      int
+	plGen    int
 	revision int
 	order    int
+}
+
+// playlistChunk is one ordered delivery from runPlaylistHydration to the main thread.
+type playlistChunk struct {
+	seq          int
+	privUpdates  map[string]music.Track
+	headPrivDone bool
+	more         []music.Track
 }
 
 // playlistLoad tracks an in-flight background hydration of a playlist after
 // its initial head has rendered.
 type playlistLoad struct {
 	playlistRequest
-	total      int
-	hadLiked   bool
-	likedStale bool
-	cancel     context.CancelFunc
+	total            int
+	hadLiked         bool
+	likedStale       bool
+	nextSeq          int
+	pending          map[int]playlistChunk
+	finished         bool
+	finishTotal      int
+	finishIncomplete bool
+	cancel           context.CancelFunc
 }
 
-// playlistQueue links the player's current queue to a hydrating playlist so
-// arriving chunks join the queue seamlessly.
+// playlistQueue links the player's current queue to a specific hydrating
+// playlist load so arriving chunks join the queue without duplicating across retries.
 type playlistQueue struct {
 	ref      music.Ref
+	load     *playlistLoad
 	choice   int
 	queueGen int
 	gen      int
 	account  int
 }
 
+// bumpOrderRev records an order change on ref without invalidating unrelated
+// playlists' background loads.
+func (a *app) bumpOrderRev(ref music.Ref) {
+	a.orderRevision++
+	if a.orderRevs == nil {
+		a.orderRevs = map[music.Ref]int{}
+	}
+	a.orderRevs[ref]++
+}
+
+// invalidatePlaylist cancels any active load for ref and clears its cached
+// state so a subsequent loadPlaylist can start immediately.
+func (a *app) invalidatePlaylist(ref music.Ref) {
+	if a.plReqGen == nil {
+		a.plReqGen = map[music.Ref]int{}
+	}
+	a.plReqGen[ref]++
+	a.cancelPlaylistLoad(ref, false)
+	delete(a.playlists, ref)
+	delete(a.loadingPl, ref)
+	delete(a.plIncomplete, ref)
+	delete(a.plPrivPending, ref)
+	delete(a.playlistAt, ref)
+}
+
 // playlistHydrating reports whether ref is still loading tracks or stopped
 // with only a partial track list.
 func (a *app) playlistHydrating(ref music.Ref) bool {
-	return a.plLoads[ref] != nil || a.plIncomplete[ref]
+	return a.plLoads[ref] != nil || a.plIncomplete[ref] || a.plPrivPending[ref]
 }
 
 // playlistSongsInAll reports the full track count while the open playlist is
@@ -119,13 +159,16 @@ func (a *app) listSongsInAll(tracks []music.Track) (int, bool) {
 }
 
 // attachPlaylistQueue remembers that the player's current queue started from a
-// hydrating playlist so later chunks append into it.
+// hydrating playlist so later chunks from that same load append into it.
 func (a *app) attachPlaylistQueue(ref music.Ref) {
-	if a.plLoads[ref] == nil || a.pl.Radio() != "" || a.inTogether() {
+	load := a.plLoads[ref]
+	pl := a.playlists[ref]
+	if load == nil || pl == nil || len(pl.Tracks) == 0 || a.pl.Radio() != "" || a.inTogether() {
 		return
 	}
 	a.plQueue = &playlistQueue{
 		ref:      ref,
+		load:     load,
 		choice:   a.pl.Choice(),
 		queueGen: a.pl.QueueGeneration(),
 		gen:      a.pl.RadioGeneration(),
@@ -160,6 +203,8 @@ func (a *app) playlistQueueActive(ref music.Ref) bool {
 	q := a.plQueue
 	return q != nil &&
 		q.ref == ref &&
+		q.load != nil &&
+		q.load == a.plLoads[ref] &&
 		q.choice == a.pl.Choice() &&
 		q.queueGen == a.pl.QueueGeneration() &&
 		q.gen == a.pl.RadioGeneration() &&
@@ -208,12 +253,30 @@ func (a *app) cancelAllPlaylistLoads(match func(music.Ref) bool) {
 	}
 	if match == nil {
 		a.plIncomplete = nil
+		a.plPrivPending = nil
+		a.plReqGen = nil
+		a.orderRevs = nil
 		a.plQueue = nil
 		return
 	}
 	for ref := range a.plIncomplete {
 		if match(ref) {
 			delete(a.plIncomplete, ref)
+		}
+	}
+	for ref := range a.plPrivPending {
+		if match(ref) {
+			delete(a.plPrivPending, ref)
+		}
+	}
+	for ref := range a.plReqGen {
+		if match(ref) {
+			delete(a.plReqGen, ref)
+		}
+	}
+	for ref := range a.orderRevs {
+		if match(ref) {
+			delete(a.orderRevs, ref)
 		}
 	}
 	if a.plQueue != nil && match(a.plQueue.ref) {
@@ -224,7 +287,7 @@ func (a *app) cancelAllPlaylistLoads(match func(music.Ref) bool) {
 // askPlaylistProgressive runs Phase 1 (head) and Phase 2 (background detail
 // hydration), falling back to fetchPlaylist when the source lacks PlaylistHead.
 func (a *app) askPlaylistProgressive(ref music.Ref, gen, revision, order int) {
-	req := playlistRequest{ref: ref, gen: gen, revision: revision, order: order}
+	req := playlistRequest{ref: ref, gen: gen, plGen: a.plReqGen[ref], revision: revision, order: order}
 	a.cancelIdlePlaylistLoads(ref)
 	ends := a.loginEnds()
 	existing := a.playlists[ref]
@@ -288,7 +351,7 @@ func (a *app) askPlaylistProgressive(ref music.Ref, gen, revision, order int) {
 // playlistEditStale drops a reply overtaken by a local reorder or heart edit,
 // returning true when the caller should stop processing it.
 func (a *app) playlistEditStale(req playlistRequest) bool {
-	if a.playlists[req.ref] != nil && (req.order != a.orderRevision || a.orderEdits[req.ref] != nil) {
+	if a.playlists[req.ref] != nil && (req.order != a.orderRevs[req.ref] || a.orderEdits[req.ref] != nil) {
 		delete(a.loadingPl, req.ref)
 		a.playWanted(req.ref)
 		a.flushDeferredLibrarySync()
@@ -308,7 +371,7 @@ func (a *app) playlistEditStale(req playlistRequest) bool {
 }
 
 func (a *app) finishMonolithicPlaylist(req playlistRequest, pl *music.Playlist, err error) {
-	if req.gen != a.accountGen {
+	if req.gen != a.accountGen || req.plGen != a.plReqGen[req.ref] {
 		return
 	}
 	if a.playlistEditStale(req) {
@@ -319,7 +382,7 @@ func (a *app) finishMonolithicPlaylist(req playlistRequest, pl *music.Playlist, 
 }
 
 func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, reuse, preFetched map[string]music.Track, initialConsumed int) {
-	if req.gen != a.accountGen {
+	if req.gen != a.accountGen || req.plGen != a.plReqGen[req.ref] {
 		return
 	}
 	if a.playlistEditStale(req) {
@@ -329,6 +392,7 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 	ref := req.ref
 	delete(a.loadingPl, ref)
 	wasIncomplete := a.plIncomplete[ref]
+	privPending := a.plPrivPending[ref]
 	a.cancelPlaylistLoad(ref, false)
 	delete(a.plIncomplete, ref)
 
@@ -341,10 +405,11 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 		cached = preFetched
 	}
 
-	// In-memory refresh fast path: if we already have all tracks in memory,
-	// rebuild immediately; for complete cached playlists, fetch only missing
-	// IDs without shrinking the UI. Incomplete playlists stay on the streaming
-	// hydration path so progress updates and AppendQueue keep working.
+	// In-memory refresh fast path: if we already have all tracks with verified
+	// privileges in memory, rebuild immediately; for complete cached playlists,
+	// fetch only missing IDs without shrinking the UI. Incomplete or
+	// privilege-unverified playlists stay on the streaming hydration path so
+	// progress updates, privilege retries, and AppendQueue keep working.
 	if len(reuse) > 0 && len(allIDs) > 0 {
 		headByID := make(map[string]music.Track, len(head.Tracks))
 		for i := range head.Tracks {
@@ -367,9 +432,10 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 				missing = append(missing, id)
 			}
 		}
-		if len(missing) == 0 {
+		if !wasIncomplete && !privPending && len(missing) == 0 {
 			head.Tracks = withPrivileges(rebuilt, a.privKnown)
 			a.playlists[ref] = head
+			delete(a.plPrivPending, ref)
 			if a.playlistAt == nil {
 				a.playlistAt = map[music.Ref]time.Time{}
 			}
@@ -378,12 +444,12 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 			a.flushDeferredLibrarySync()
 			return
 		}
-		if !wasIncomplete && len(rebuilt) >= len(head.Tracks) {
+		if !wasIncomplete && !privPending && len(rebuilt) >= len(head.Tracks) {
 			a.hydrateRefreshDiff(req, head, reuse, headByID, missing)
 			return
 		}
-		// Resume an incomplete playlist progressively while reusing tracks
-		// already hydrated in memory.
+		// Resume an incomplete or privilege-unverified playlist progressively
+		// while reusing tracks already hydrated in memory.
 		prefix := make([]music.Track, 0, len(reuse))
 		for _, id := range allIDs {
 			tr, ok := reuse[id]
@@ -396,7 +462,7 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 			head.Tracks = withPrivileges(prefix, a.privKnown)
 			initialConsumed = len(prefix)
 			cached = reuse
-			headHydrated = len(prefix) > playlistHeadLimit
+			headHydrated = !privPending && len(prefix) > playlistHeadLimit
 		} else {
 			cached = reuse
 		}
@@ -410,10 +476,20 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 	}
 
 	if len(allIDs) == 0 {
+		delete(a.plPrivPending, ref)
 		a.playlistAt[ref] = time.Now()
 		a.playWanted(ref)
 		a.flushDeferredLibrarySync()
 		return
+	}
+
+	if !headHydrated {
+		if a.plPrivPending == nil {
+			a.plPrivPending = map[music.Ref]bool{}
+		}
+		a.plPrivPending[ref] = true
+	} else {
+		delete(a.plPrivPending, ref)
 	}
 
 	// Start Phase 2 background hydration for remaining tracks and accurate
@@ -486,11 +562,11 @@ func (a *app) hydrateRefreshDiff(req playlistRequest, head *music.Playlist, reus
 			}
 		}
 		a.post(func() {
-			if a.accountGen != req.gen || a.plLoads[ref] != load {
+			if a.accountGen != req.gen || req.plGen != a.plReqGen[ref] || a.plLoads[ref] != load {
 				return
 			}
 			delete(a.plLoads, ref)
-			if req.order != a.orderRevision || a.orderEdits[ref] != nil {
+			if req.order != a.orderRevs[ref] || a.orderEdits[ref] != nil {
 				a.flushDeferredLibrarySync()
 				return
 			}
@@ -508,6 +584,7 @@ func (a *app) hydrateRefreshDiff(req playlistRequest, head *music.Playlist, reus
 				delete(a.playlistAt, ref)
 			} else {
 				delete(a.plIncomplete, ref)
+				delete(a.plPrivPending, ref)
 				if a.playlistAt == nil {
 					a.playlistAt = map[music.Ref]time.Time{}
 				}
@@ -520,7 +597,7 @@ func (a *app) hydrateRefreshDiff(req playlistRequest, head *music.Playlist, reus
 }
 
 // runPlaylistHydration fetches all remaining track details in bounded parallel
-// batches and delivers contiguous ordered chunks to the main thread.
+// batches and delivers strictly ordered chunks to the main thread.
 func (a *app) runPlaylistHydration(
 	ctx context.Context,
 	ends <-chan struct{},
@@ -574,7 +651,7 @@ func (a *app) runPlaylistHydration(
 		}
 		a.post(func() {
 			if len(trailing) > 0 {
-				a.applyPlaylistChunk(load, pl, nil, trailing)
+				a.applyPlaylistChunk(load, pl, playlistChunk{more: trailing, headPrivDone: true})
 			}
 			a.finishPlaylistLoad(load, pl, false)
 		})
@@ -612,8 +689,10 @@ func (a *app) runPlaylistHydration(
 		fetched[k] = v
 	}
 	done := make([]bool, len(batches))
+	failed := make([]bool, len(batches))
 	readyBatch := -1
 	emitted := initialConsumed
+	emitSeq := 0
 	anyFailed := false
 
 	// headBatch is the highest batch index needed to refresh privileges of head.
@@ -628,6 +707,7 @@ func (a *app) runPlaylistHydration(
 		mu.Lock()
 		if err != nil {
 			anyFailed = true
+			failed[b] = true
 		} else {
 			for i := range tracks {
 				fetched[tracks[i].ID] = tracks[i]
@@ -641,8 +721,17 @@ func (a *app) runPlaylistHydration(
 		}
 
 		var privUpdates map[string]music.Track
+		headPrivDone := false
 		if !headHydrated && readyBatch >= headBatch {
 			headHydrated = true
+			headFailed := false
+			for i := range headBatch + 1 {
+				if failed[i] {
+					headFailed = true
+					break
+				}
+			}
+			headPrivDone = !headFailed
 			privUpdates = make(map[string]music.Track, headCount)
 			for i := range min(initialConsumed, len(allIDs)) {
 				id := allIDs[i]
@@ -672,30 +761,92 @@ func (a *app) runPlaylistHydration(
 				emitted = target
 			}
 		}
+		var chunk playlistChunk
+		hasChunk := len(privUpdates) > 0 || headPrivDone || len(appendTracks) > 0
+		if hasChunk {
+			chunk = playlistChunk{
+				seq:          emitSeq,
+				privUpdates:  privUpdates,
+				headPrivDone: headPrivDone,
+				more:         appendTracks,
+			}
+			emitSeq++
+		}
 		mu.Unlock()
 
-		if len(privUpdates) > 0 || len(appendTracks) > 0 {
+		if hasChunk {
 			a.post(func() {
-				a.applyPlaylistChunk(load, pl, privUpdates, appendTracks)
+				a.deliverPlaylistChunk(load, pl, chunk)
 			})
 		}
 	})
 	if ctx.Err() != nil {
 		return
 	}
+	totalChunks := emitSeq
 	a.post(func() {
-		a.finishPlaylistLoad(load, pl, anyFailed)
+		a.finishPlaylistLoadAt(load, pl, anyFailed, totalChunks)
 	})
 }
 
-func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, privUpdates map[string]music.Track, more []music.Track) {
-	if a.accountGen != load.gen || a.plLoads[load.ref] != load || a.playlists[load.ref] != pl {
+// deliverPlaylistChunk buffers out-of-order main-thread postings so chunks
+// always apply in exact sequence order (0, 1, 2, ...).
+func (a *app) deliverPlaylistChunk(load *playlistLoad, pl *music.Playlist, chunk playlistChunk) {
+	if a.accountGen != load.gen || load.plGen != a.plReqGen[load.ref] || a.plLoads[load.ref] != load || a.playlists[load.ref] != pl {
 		return
 	}
-	if load.order != a.orderRevision || a.orderEdits[load.ref] != nil {
+	if chunk.seq == load.nextSeq {
+		a.applyPlaylistChunk(load, pl, chunk)
+		load.nextSeq++
+	} else {
+		if load.pending == nil {
+			load.pending = map[int]playlistChunk{}
+		}
+		load.pending[chunk.seq] = chunk
+		return
+	}
+	for {
+		if a.plLoads[load.ref] != load {
+			return
+		}
+		next, ok := load.pending[load.nextSeq]
+		if !ok {
+			break
+		}
+		delete(load.pending, load.nextSeq)
+		a.applyPlaylistChunk(load, pl, next)
+		load.nextSeq++
+	}
+	if load.finished && load.nextSeq >= load.finishTotal {
+		a.finishPlaylistLoad(load, pl, load.finishIncomplete)
+	}
+}
+
+func (a *app) finishPlaylistLoadAt(load *playlistLoad, pl *music.Playlist, incomplete bool, totalChunks int) {
+	if a.accountGen != load.gen || load.plGen != a.plReqGen[load.ref] || a.plLoads[load.ref] != load {
+		return
+	}
+	if load.nextSeq < totalChunks {
+		load.finished = true
+		load.finishTotal = totalChunks
+		load.finishIncomplete = incomplete
+		return
+	}
+	a.finishPlaylistLoad(load, pl, incomplete)
+}
+
+func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, chunk playlistChunk) {
+	if a.accountGen != load.gen || load.plGen != a.plReqGen[load.ref] || a.plLoads[load.ref] != load || a.playlists[load.ref] != pl {
+		return
+	}
+	if load.order != a.orderRevs[load.ref] || a.orderEdits[load.ref] != nil {
 		a.cancelPlaylistLoad(load.ref, false)
 		return
 	}
+	if chunk.headPrivDone {
+		delete(a.plPrivPending, load.ref)
+	}
+	privUpdates, more := chunk.privUpdates, chunk.more
 	changed := false
 	tracks := pl.Tracks
 	if len(privUpdates) > 0 && len(tracks) > 0 {
@@ -718,6 +869,7 @@ func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, privUpd
 			})
 		}
 	}
+	var appended []music.Track
 	if len(more) > 0 {
 		more = withPrivileges(more, a.privKnown)
 		if a.isLikedPlaylist(load.ref) && a.likeRevision != load.revision {
@@ -751,26 +903,33 @@ func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, privUpd
 			copy(next, tracks)
 			copy(next[len(tracks):], more)
 			tracks = next
+			appended = more
 			changed = true
-			if a.playlistQueueActive(load.ref) {
-				a.pl.AppendQueue(more)
-				if a.resume.from == load.ref && a.resume.gen == a.pl.RadioGeneration() && a.resume.songs != nil {
-					for i := range more {
-						if more[i].ID != "" {
-							a.resume.songs[more[i].Ref()] = true
-						}
-					}
-				}
-			}
 		}
 	}
 	if changed {
 		pl.Tracks = tracks
 	}
+	if len(appended) > 0 {
+		if a.playlistQueueActive(load.ref) {
+			a.pl.AppendQueue(appended)
+			if a.resume.from == load.ref && a.resume.gen == a.pl.RadioGeneration() && a.resume.songs != nil {
+				for i := range appended {
+					if appended[i].ID != "" {
+						a.resume.songs[appended[i].Ref()] = true
+					}
+				}
+			}
+		} else if a.wantsPlaylist(load.ref) {
+			// Deferred play request from an empty first screen starts now and
+			// binds to this load for subsequent chunks.
+			a.playWanted(load.ref)
+		}
+	}
 }
 
 func (a *app) finishPlaylistLoad(load *playlistLoad, pl *music.Playlist, incomplete bool) {
-	if a.accountGen != load.gen || a.plLoads[load.ref] != load {
+	if a.accountGen != load.gen || load.plGen != a.plReqGen[load.ref] || a.plLoads[load.ref] != load {
 		return
 	}
 	delete(a.plLoads, load.ref)
@@ -783,6 +942,7 @@ func (a *app) finishPlaylistLoad(load *playlistLoad, pl *music.Playlist, incompl
 			delete(a.playlistAt, load.ref)
 		} else {
 			delete(a.plIncomplete, load.ref)
+			delete(a.plPrivPending, load.ref)
 			if load.likedStale {
 				delete(a.playlistAt, load.ref)
 			} else {
@@ -792,6 +952,9 @@ func (a *app) finishPlaylistLoad(load *playlistLoad, pl *music.Playlist, incompl
 				a.playlistAt[load.ref] = time.Now()
 			}
 		}
+	}
+	if a.wantsPlaylist(load.ref) {
+		a.playWanted(load.ref)
 	}
 	a.flushDeferredLibrarySync()
 }

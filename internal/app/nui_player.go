@@ -224,7 +224,7 @@ func (a *app) nLikeButton(l *live, tr func() *music.Track, size func() float32, 
 }
 
 // heartOf is nLikeButton of the icons outline and, once liked, filled.
-func (a *app) heartOf(l *live, tr func() *music.Track, size func() float32, color, likedColor func() s.Color, outline, filled func() *ui.SVG) ui.Element {
+func (a *app) heartOf(l *live, tr func() *music.Track, size func() float32, color, likedColor func() s.Color, outline, filled func() *ui.SVG, onBtn ...func(ui.Element)) ui.Element {
 	tr = from(l, tr)
 	liked := ui.NewMemo(func() bool { t := tr(); return t != nil && a.isLiked(t) })
 	wrap := ui.Box().Style(s.Width(plus(size, 16)), s.Height(plus(size, 16)), s.Shrink(0), centered)
@@ -232,7 +232,7 @@ func (a *app) heartOf(l *live, tr func() *music.Track, size func() float32, colo
 	wrap.Children(func() {
 		ui.Show(func() bool { t := tr(); return t != nil && !heartless(t) }, func() {
 			ui.Box().Style(pose).Children(func() {
-				a.nIconButton(func() *ui.SVG {
+				btn := a.nIconButton(func() *ui.SVG {
 					if liked.Get() {
 						return filled()
 					}
@@ -260,6 +260,11 @@ func (a *app) heartOf(l *live, tr func() *music.Track, size func() float32, colo
 					}
 					a.toggleLike(t)
 				}))
+				for _, fn := range onBtn {
+					if fn != nil {
+						fn(btn)
+					}
+				}
 			})
 		})
 	})

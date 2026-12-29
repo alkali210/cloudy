@@ -421,7 +421,7 @@ func (l *trackList) cells(row ui.Element, tr func() *music.Track, at func() int,
 			names := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 			when(batch, func() {
 				ui.Text(now(func() string { return tr().ArtistNames() })).Style(names, s.TextColor(pal.muted))
-			}, func() { a.artistLinks(tr, pal.muted, pal.text).Style(names) })
+			}, func() { l.autoScrollOnRichText(a.artistLinks(tr, pal.muted, pal.text).Style(names)) })
 			when(func() bool { return tr().Reason != "" }, func() {
 				ui.Text(now(func() string { return tr().Reason })).Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(pal.accent),
 					s.Padding(1, 6), s.Radius(999), s.Background(pal.accent.Alpha(0.1)), s.SingleLine(true))
@@ -430,7 +430,7 @@ func (l *trackList) cells(row ui.Element, tr func() *music.Track, at func() int,
 	})
 	// What can be done with a song, in its row as it is looked at (#245).
 	when(func() bool { return !batch() && !ordering() && rowActsFit(a.pageWidth()) }, func() {
-		a.rowActs(tr, func() bool { return hovered() || a.rowActsHeld(tr()) })
+		a.rowActs(tr, func() bool { return hovered() || a.rowActsHeld(tr()) }, l.autoScrollOn)
 	})
 	// An album's page has no column of the album its songs are on.
 	when(func() bool { return a.pageWidth() > 820 && a.route.page != pageAlbum }, func() { l.albumCell(tr, batch, hovered) })
@@ -440,7 +440,7 @@ func (l *trackList) cells(row ui.Element, tr func() *music.Track, at func() int,
 	when(func() bool { return !batch() }, func() {
 		ui.Box().Style(square(32), s.Shrink(0), centered).Children(func() {
 			when(func() bool { return !heartless(tr()) && (a.isLiked(tr()) || hovered()) }, func() {
-				l.autoScrollOn(a.likeButton(tr, 15, pal.muted))
+				a.heartOf(here(), tr, just(float32(15)), just(pal.muted), just(pal.accent), just(iconHeart), just(iconHeartFill), l.autoScrollOn)
 			})
 		})
 	})
@@ -481,6 +481,7 @@ func (l *trackList) albumCell(tr func() *music.Track, batch, hovered func() bool
 			a.link(al[0], pal.muted, pal.text, route{page: pageAlbum, ref: music.Ref{Source: al[2], ID: al[1]}}).Style(shade)
 		})
 	}).Style(s.Grow(2), s.Basis(0), s.MinWidth(0), s.FontSize(12.5), s.SingleLine(true))
+	l.autoScrollOnRichText(cell)
 	if a.motion != motionOff {
 		// Coming and going as the drawer takes its room.
 		cell.Style(s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)), ui.Animate(&ui.Transition{Opacity: true, Animation: motionFade}))

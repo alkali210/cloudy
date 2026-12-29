@@ -16,14 +16,17 @@ import (
 // playing, the first of them starts. It returns how many it placed.
 func (p *Player) PlayNext(tracks []music.Track) int {
 	wasEmpty := len(p.queue) == 0
+	hadTrack := p.track != nil
 	placed := p.placeNext(tracks)
 	if placed > 0 {
 		if wasEmpty {
 			p.queueGen++
 		}
-		if p.track == nil {
+		if !hadTrack {
 			p.load(max(p.at, 0))
+			p.pinnedNext = max(placed-1, 0)
 		} else {
+			p.pinnedNext += placed
 			p.sync()
 		}
 	}
@@ -55,6 +58,8 @@ func (p *Player) placeNext(tracks []music.Track) int {
 			p.order = slices.Delete(p.order, pos, pos+1)
 			if pos < p.at {
 				p.at--
+			} else if pos > p.at && pos <= p.at+p.pinnedNext {
+				p.pinnedNext--
 			}
 		}
 		picked = append(picked, k)
@@ -126,6 +131,8 @@ func (p *Player) RemoveAt(pos int) bool {
 	}
 	if pos < p.at {
 		p.at--
+	} else if pos > p.at && pos <= p.at+p.pinnedNext {
+		p.pinnedNext--
 	}
 	p.refill()
 	p.sync()
@@ -168,6 +175,7 @@ func (p *Player) Reorder(rows []int, to int) {
 	if cur >= 0 {
 		p.at = slices.Index(p.order, cur)
 	}
+	p.pinnedNext = 0
 	p.refill()
 	p.sync()
 }
@@ -179,6 +187,7 @@ func (p *Player) ClearUpcoming() {
 		p.endRadio()
 	}
 	p.queueGen++
+	p.pinnedNext = 0
 	if p.track == nil || p.at < 0 || p.at >= len(p.order) {
 		p.queue, p.order, p.at = nil, nil, -1
 		p.sync()
@@ -201,6 +210,7 @@ func (p *Player) Clear() {
 	p.tellListened(false)
 	p.stop()
 	p.queueGen++
+	p.pinnedNext = 0
 	p.queue, p.order, p.at = nil, nil, -1
 	p.track, p.playing, p.err, p.awaiting = nil, false, "", false
 	p.lyrics, p.lyricsLoaded, p.lyricsFailed = nil, false, false
@@ -236,11 +246,13 @@ func (p *Player) AppendQueue(tracks []music.Track) int {
 		added[i] = start + i
 	}
 	if p.shuffle && p.at >= 0 && p.at < len(p.order) {
-		tail := make([]int, 0, len(p.order)-p.at-1+len(added))
-		tail = append(tail, p.order[p.at+1:]...)
+		keep := min(max(p.pinnedNext, 0), len(p.order)-p.at-1)
+		split := p.at + 1 + keep
+		tail := make([]int, 0, len(p.order)-split+len(added))
+		tail = append(tail, p.order[split:]...)
 		tail = append(tail, added...)
 		rand.Shuffle(len(tail), func(i, j int) { tail[i], tail[j] = tail[j], tail[i] })
-		p.order = append(p.order[:p.at+1], tail...)
+		p.order = append(p.order[:split], tail...)
 	} else {
 		p.order = append(p.order, added...)
 	}

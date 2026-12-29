@@ -92,11 +92,11 @@ func (a *app) creditLinks(color, hover s.Color, n int, artist func(int) (string,
 // link is text in a RichText that opens a page.
 func (a *app) link(text string, color, hover s.Color, r route) ui.Element {
 	return ui.Link(text, "").Style(s.TextColor(color), s.Underline(false), s.Hover(s.TextColor(hover))).
-		OnClick(func() { a.openPage(r) }).
-		OnPointer(func(ev ui.PointerEvent) {
-			if ev.Button == 2 && a.trackAutoScroll != nil {
-				a.trackAutoScroll.onMiddle(ev)
+		OnClick(func() {
+			if a.trackAutoScroll != nil && a.trackAutoScroll.consumeLinkSuppress() {
+				return
 			}
+			a.openPage(r)
 		})
 }
 

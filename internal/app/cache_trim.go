@@ -86,6 +86,11 @@ func (a *app) trimPageCaches() {
 				delete(a.plIncomplete, id)
 			}
 		}
+		for id := range a.plPrivPending {
+			if a.playlists[id] == nil {
+				delete(a.plPrivPending, id)
+			}
+		}
 		for id := range a.plErr {
 			if a.playlists[id] == nil && !showing(pagePlaylist, id) {
 				delete(a.plErr, id)

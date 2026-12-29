@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/nya-owo/cloudy/internal/memuse"
 	"github.com/nya-owo/cloudy/internal/music"
 )
@@ -87,5 +89,45 @@ func TestPerfLogNamesNothing(t *testing.T) {
 	p.follow(perfState{page: pageSearch, song: music.TrackKey{Ref: neteaseRef(186016)}, np: true}, 24<<20)
 	if want := "first page search | 200 MB, commit 200, go 0 + 0 free, covers 24 | on search, now playing"; got != want {
 		t.Errorf("wrote %q, want %q", got, want)
+	}
+}
+
+// Background periodic checks skip reading graphics memory when nothing needs
+// logging, and invoke both the graphics reader and the log writer without
+// holding perfLog.mu so neither can deadlock or block the UI thread.
+func TestPerfLogBackgroundDefersGraphicsAndWritesUnlocked(t *testing.T) {
+	p := newTestPerf()
+	graphicsCalls := 0
+	readG := func() (ui.GraphicsMemory, bool) {
+		graphicsCalls++
+		// Must not hold p.mu while dispatching to the main thread.
+		_, _, _ = p.last()
+		return ui.GraphicsMemory{Images: 12 << 20, Drawings: 4 << 20}, true
+	}
+	var wrote []string
+	p.note = func(format string, args ...any) {
+		// Disk writes must also run without holding p.mu.
+		_, _, _ = p.last()
+		wrote = append(wrote, fmt.Sprintf(format, args...))
+	}
+
+	// Quiet ticks never ask for graphics memory or write lines.
+	for range 5 {
+		p.at = p.at.Add(2 * time.Second)
+		p.lookFromBackground(readG)
+	}
+	if graphicsCalls != 0 || len(wrote) != 0 {
+		t.Fatalf("quiet ticks called graphics=%d wrote=%d, want 0", graphicsCalls, len(wrote))
+	}
+
+	// A memory jump asks for graphics once and includes it in the written line.
+	p.mb += 300
+	p.at = p.at.Add(2 * time.Second)
+	p.lookFromBackground(readG)
+	if graphicsCalls != 1 || len(wrote) != 1 {
+		t.Fatalf("after jump: graphics=%d wrote=%d", graphicsCalls, len(wrote))
+	}
+	if !strings.Contains(wrote[0], "pictures 12 + 4") {
+		t.Fatalf("missing graphics snapshot in line: %q", wrote[0])
 	}
 }

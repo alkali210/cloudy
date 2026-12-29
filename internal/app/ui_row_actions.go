@@ -41,7 +41,7 @@ func (a *app) rowActsHeld(tr *music.Track) bool {
 
 // rowActs are tr's buttons in its row, as shown says. A file no source
 // knows has its menu only.
-func (a *app) rowActs(tr func() *music.Track, shown func() bool) {
+func (a *app) rowActs(tr func() *music.Track, shown func() bool, onBtn ...func(ui.Element)) {
 	ui.Row().Style(s.Width(rowActsW), s.Height(rowActsSize+12), s.Shrink(0), s.Margin(0, 10, 0, 0)).Children(func() {
 		// Away, they are not there, their room kept: a long list's rows
 		// would have four buttons each, read out and clicked by name.
@@ -50,15 +50,21 @@ func (a *app) rowActs(tr func() *music.Track, shown func() bool) {
 			if a.motion != motionOff {
 				acts.Style(s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)), ui.Animate(&ui.Transition{Opacity: true, Animation: motionHover}))
 			}
-			acts.Children(func() { a.rowActButtons(tr) })
+			acts.Children(func() { a.rowActButtons(tr, onBtn...) })
 		})
 	})
 }
 
-func (a *app) rowActButtons(tr func() *music.Track) {
+func (a *app) rowActButtons(tr func() *music.Track, onBtn ...func(ui.Element)) {
 	pid := a.openPlaylist
 	button := func(icon *ui.SVG, size float32, ink func() s.Color, label, tip string) ui.Element {
-		return iconButton(icon, size, now(ink), label).Tooltip(tip)
+		btn := iconButton(icon, size, now(ink), label).Tooltip(tip)
+		for _, fn := range onBtn {
+			if fn != nil {
+				fn(btn)
+			}
+		}
+		return btn
 	}
 	room := func() { ui.Box().Style(square(rowActsSize + 12)) }
 	by(func() int {

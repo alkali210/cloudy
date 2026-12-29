@@ -530,14 +530,14 @@ func (a *app) queuePlaylist(ref music.Ref) {
 		a.say("together", "多人一起听中不能批量加入队列，请点选单曲推荐到房间")
 		return
 	}
-	if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 {
+	if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 && !a.playlistHydrating(ref) {
 		a.addAllToQueue(pl.Tracks)
 		return
 	}
 	a.toast = "正在载入歌单…"
 	gen := a.accountGen
 	go func() {
-		pl, err := sourcePlaylist(ref)
+		pl, err := fetchPlaylist(ref)
 		a.post(func() {
 			if gen != a.accountGen || a.inMultiTogether() {
 				return

@@ -146,3 +146,27 @@ func TestQueueGenerationAdvancesOnReplaceClearAndShare(t *testing.T) {
 		t.Fatalf("Clear did not advance QueueGeneration: %d -> %d", g2, g3)
 	}
 }
+
+// Appending tracks in shuffle mode preserves songs explicitly scheduled with
+// PlayNext right after the current track while shuffling newly arrived songs
+// into the rest of the upcoming order.
+func TestAppendQueueShuffleKeepsPinnedPlayNext(t *testing.T) {
+	p := queued(0, 1, 2, 3, 4)
+	p.shuffle = true
+	p.PlayNext([]music.Track{
+		{Source: "netease", ID: "90"},
+		{Source: "netease", ID: "91"},
+	})
+	var more []music.Track
+	for i := 100; i < 160; i++ {
+		more = append(more, music.Track{Source: "netease", ID: strconv.Itoa(i)})
+	}
+	p.AppendQueue(more)
+	got := playOrder(p)
+	if len(got) != 66 {
+		t.Fatalf("queue len = %d, want 66", len(got))
+	}
+	if got[p.at+1] != 90 || got[p.at+2] != 91 {
+		t.Fatalf("PlayNext tracks were shuffled away: next two = %v, want [90 91]", got[p.at+1:p.at+3])
+	}
+}

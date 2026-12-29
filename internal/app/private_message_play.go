@@ -42,7 +42,7 @@ func (a *app) playPrivateMedia(media music.MessageMedia) {
 	// Reuse full lists already loaded in this account, never the cover summary.
 	ref := accountRef(media.ID)
 	if media.Kind == "playlist" {
-		if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 {
+		if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 && !a.playlistHydrating(ref) {
 			a.privatePlayAnswered(req, pl.Tracks, nil)
 			return
 		}

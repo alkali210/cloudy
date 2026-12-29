@@ -161,7 +161,7 @@ func (a *app) loadMine(uid int64) {
 // playlistChanged forgets what was loaded of playlist ref, which its
 // source changed: loaded anew if shown, and the sidebar's covers with it.
 func (a *app) playlistChanged(ref music.Ref) {
-	delete(a.playlists, ref)
+	a.invalidatePlaylist(ref)
 	if a.route.page == pagePlaylist && a.route.ref == ref {
 		a.loadPlaylist(ref, false)
 	}
@@ -299,7 +299,7 @@ func (a *app) deleteChosen() {
 				a.toast = "删除失败，请稍后再试"
 				return
 			}
-			delete(a.playlists, ref)
+			a.invalidatePlaylist(ref)
 			a.toast = "已删除歌单"
 		})
 	}()

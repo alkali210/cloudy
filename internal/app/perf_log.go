@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nya-owo/cloudy/internal/diag"
@@ -152,12 +153,49 @@ func (p *perfLog) event(what string) {
 	p.write(what, false)
 }
 
+// readPerfGraphics reads only the UI graphics memory snapshot on the main
+// thread, keeping periodic perf.log sampling and file writes off the UI thread.
+func (a *app) readPerfGraphics() (ui.GraphicsMemory, bool) {
+	if a.perf == nil || a.win == nil {
+		return ui.GraphicsMemory{}, false
+	}
+	a.perf.mu.Lock()
+	fn := a.perf.graphics
+	a.perf.mu.Unlock()
+	if fn == nil {
+		return ui.GraphicsMemory{}, false
+	}
+	ch := make(chan ui.GraphicsMemory, 1)
+	mygo.RunOnMain(func() { ch <- fn() })
+	select {
+	case g := <-ch:
+		return g, true
+	case <-time.After(time.Second):
+		return ui.GraphicsMemory{}, false
+	}
+}
+
 // look writes what the last change came to, once it settled, and a line
-// when memory jumped. Call it every few seconds, on the main thread.
+// when memory jumped.
 func (p *perfLog) look() {
+	p.lookFromBackground(func() (ui.GraphicsMemory, bool) {
+		p.mu.Lock()
+		fn := p.graphics
+		p.mu.Unlock()
+		if fn == nil {
+			return ui.GraphicsMemory{}, false
+		}
+		return fn(), true
+	})
+}
+
+// lookFromBackground runs periodic memory sampling and perf.log file writes on
+// the caller's background goroutine, invoking readGraphics only when a line
+// actually needs to be written.
+func (p *perfLog) lookFromBackground(readGraphics func() (ui.GraphicsMemory, bool)) {
+	u := p.use()
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	now, u := p.time(), p.use()
+	now := p.time()
 	for len(p.seen) > 0 && now.Sub(p.seen[0].at) > perfWindow {
 		p.seen = p.seen[1:]
 	}
@@ -169,15 +207,39 @@ func (p *perfLog) look() {
 		}
 	}
 	p.seen = append(p.seen, perfSeen{now, u.Total()})
+	var whats []string
 	if grown := u.Total() - least.total; grown >= perfJump {
 		p.jump = perfJumped{at: now, grown: grown, after: p.lately(now)}
-		p.line(fmt.Sprintf("jumped +%d MB in %.0f s", grown>>20, now.Sub(least.at).Seconds()), u, true)
+		whats = append(whats, fmt.Sprintf("jumped +%d MB in %.0f s", grown>>20, now.Sub(least.at).Seconds()))
 		// The next line is for as much again.
 		p.seen = p.seen[len(p.seen)-1:]
 	}
 	if !p.changed.IsZero() && now.Sub(p.changed) >= perfSettle {
 		p.changed = time.Time{}
-		p.line("settled", u, true)
+		whats = append(whats, "settled")
+	}
+	p.mu.Unlock()
+	if len(whats) == 0 {
+		return
+	}
+	var g ui.GraphicsMemory
+	var hasG bool
+	if readGraphics != nil {
+		g, hasG = readGraphics()
+	}
+	type pendingLine struct {
+		line string
+		note func(string, ...any)
+	}
+	out := make([]pendingLine, 0, len(whats))
+	p.mu.Lock()
+	for _, what := range whats {
+		line, note := p.formatLineLocked(what, u, g, hasG)
+		out = append(out, pendingLine{line: line, note: note})
+	}
+	p.mu.Unlock()
+	for _, item := range out {
+		item.note("%s", item.line)
 	}
 }
 
@@ -210,6 +272,16 @@ func (p *perfLog) last() (did string, jump perfJumped, lines []string) {
 // line writes what with the numbers; drawn, those of drawing too, which
 // takes the main thread.
 func (p *perfLog) line(what string, u memuse.Use, drawn bool) {
+	var g ui.GraphicsMemory
+	var hasG bool
+	if drawn && p.graphics != nil {
+		g, hasG = p.graphics(), true
+	}
+	line, note := p.formatLineLocked(what, u, g, hasG)
+	note("%s", line)
+}
+
+func (p *perfLog) formatLineLocked(what string, u memuse.Use, g ui.GraphicsMemory, hasG bool) (string, func(string, ...any)) {
 	note := p.note
 	if note == nil {
 		note = diag.Perf
@@ -228,8 +300,7 @@ func (p *perfLog) line(what string, u memuse.Use, drawn bool) {
 		}
 	}
 	pictures := ""
-	if drawn && p.graphics != nil {
-		g := p.graphics()
+	if hasG {
 		pictures = fmt.Sprintf(", pictures %d + %d", g.Images>>20, g.Drawings>>20)
 		if g.Process > 0 {
 			pictures += fmt.Sprintf(" of video memory %d", g.Process>>20)
@@ -240,7 +311,7 @@ func (p *perfLog) line(what string, u memuse.Use, drawn bool) {
 	if p.recent = append(p.recent, p.time().Format("15:04:05 ")+line); len(p.recent) > perfRecent {
 		p.recent = p.recent[1:]
 	}
-	note("%s", line)
+	return line, note
 }
 
 func (p *perfLog) use() memuse.Use {

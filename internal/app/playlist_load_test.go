@@ -658,3 +658,425 @@ func TestProgressivePlaylistRetrackKeepsLocalAndLikeEditWithoutLikedMap(t *testi
 		t.Fatalf("expected likedStale to leave playlistAt zero for next refresh")
 	}
 }
+
+// Out-of-order main-thread chunk postings and an early finish delivery still
+// apply chunks strictly by sequence number so tracks and queue order stay exact.
+func TestProgressivePlaylistOutOfOrderPostsApplyInOrder(t *testing.T) {
+	ref := neteaseRef(106)
+	a := newTestApp()
+	a.route = route{page: pagePlaylist, ref: ref}
+	pl := &music.Playlist{
+		ID:     "106",
+		Name:   "有序测试",
+		Tracks: []music.Track{fixtureTrack(1, music.Track{Name: "S1"})},
+	}
+	load := &playlistLoad{
+		playlistRequest: playlistRequest{ref: ref, gen: a.accountGen},
+		total:           4,
+		cancel:          func() {},
+	}
+	a.playlists[ref] = pl
+	a.plLoads = map[music.Ref]*playlistLoad{ref: load}
+	a.pl.PlayQueue(pl.Tracks, 0)
+	a.attachPlaylistQueue(ref)
+
+	// Deliver chunk 1 and finish before chunk 0 arrives.
+	c1 := playlistChunk{seq: 1, more: []music.Track{fixtureTrack(3, music.Track{Name: "S3"}), fixtureTrack(4, music.Track{Name: "S4"})}}
+	c0 := playlistChunk{seq: 0, more: []music.Track{fixtureTrack(2, music.Track{Name: "S2"})}, headPrivDone: true}
+	a.deliverPlaylistChunk(load, pl, c1)
+	a.finishPlaylistLoadAt(load, pl, false, 2)
+	if a.plLoads[ref] != load || len(pl.Tracks) != 1 {
+		t.Fatalf("chunk 1 or finish applied ahead of chunk 0: loading=%v len=%d", a.plLoads[ref] != nil, len(pl.Tracks))
+	}
+
+	a.deliverPlaylistChunk(load, pl, c0)
+	if a.plLoads[ref] != nil {
+		t.Fatal("load did not finish after final missing chunk arrived")
+	}
+	gotIDs := make([]string, len(pl.Tracks))
+	for i := range pl.Tracks {
+		gotIDs[i] = pl.Tracks[i].ID
+	}
+	if !slices.Equal(gotIDs, []string{"1", "2", "3", "4"}) {
+		t.Fatalf("playlist order = %v, want [1 2 3 4]", gotIDs)
+	}
+	qIDs := make([]string, len(a.pl.Queue()))
+	for i, tr := range a.pl.Queue() {
+		qIDs[i] = tr.ID
+	}
+	if !slices.Equal(qIDs, []string{"1", "2", "3", "4"}) {
+		t.Fatalf("queue order = %v, want [1 2 3 4]", qIDs)
+	}
+}
+
+// Playing a playlist whose first screen came back empty must keep the play
+// request pending rather than binding and appending into an unrelated old queue.
+func TestProgressivePlaylistEmptyHeadPlayWantedDoesNotPolluteOldQueue(t *testing.T) {
+	oldHead, oldDetails := fetchPlaylistHead, fetchPlaylistDetails
+	t.Cleanup(func() { fetchPlaylistHead, fetchPlaylistDetails = oldHead, oldDetails })
+
+	ref := neteaseRef(107)
+	var detailCalls atomic.Int32
+	fetchPlaylistHead = func(_ context.Context, _ music.Ref, _ int) (*music.Playlist, error) {
+		return &music.Playlist{
+			ID:         "107",
+			Name:       "空首屏播放",
+			TrackCount: 2,
+			Tracks:     nil,
+			TrackIDs:   []string{"201", "202"},
+		}, nil
+	}
+	fetchPlaylistDetails = func(_ context.Context, source string, chunk []string) ([]music.Track, error) {
+		if detailCalls.Add(1) == 1 {
+			// Fail the empty-head pre-fetch so Phase 1 publishes an empty head.
+			return nil, errors.New("temporary failure")
+		}
+		out := make([]music.Track, len(chunk))
+		for i, id := range chunk {
+			out[i] = music.Track{ID: id, Source: source, Name: "Song " + id, Duration: 180000}
+		}
+		return out, nil
+	}
+
+	a := newTestApp()
+	a.pl.PlayQueue([]music.Track{
+		fixtureTrack(1000, music.Track{Name: "Old 1000"}),
+		fixtureTrack(1001, music.Track{Name: "Old 1001"}),
+	}, 0)
+	pump := newMainPump(a)
+
+	a.loadPlaylist(ref, true)
+	pump.waitUntil(t, func() bool { return a.playlists[ref] != nil && !a.playlistHydrating(ref) })
+
+	q := a.pl.Queue()
+	gotIDs := make([]string, len(q))
+	for i := range q {
+		gotIDs[i] = q[i].ID
+	}
+	if !slices.Equal(gotIDs, []string{"201", "202"}) {
+		t.Fatalf("queue = %v, want [201 202] (must not append into old [1000 1001])", gotIDs)
+	}
+}
+
+// Reopening a playlist after a middle chunk failed must not re-append tracks
+// into a player queue started during the earlier load instance.
+func TestProgressivePlaylistRetryFailedChunkDoesNotDuplicateQueue(t *testing.T) {
+	oldHead, oldDetails := fetchPlaylistHead, fetchPlaylistDetails
+	t.Cleanup(func() { fetchPlaylistHead, fetchPlaylistDetails = oldHead, oldDetails })
+
+	const total = 900
+	ref := neteaseRef(108)
+	ids := make([]string, total)
+	for i := range total {
+		ids[i] = fmt.Sprintf("%d", i+1)
+	}
+	headTracks := make([]music.Track, 100)
+	for i := range headTracks {
+		headTracks[i] = fixtureTrack(int64(i+1), music.Track{Name: fmt.Sprintf("Song %d", i+1), Duration: 180000})
+	}
+
+	failMid := atomic.Bool{}
+	failMid.Store(true)
+	releaseFirst := make(chan struct{})
+	fetchPlaylistHead = func(_ context.Context, _ music.Ref, _ int) (*music.Playlist, error) {
+		return &music.Playlist{
+			ID:         "108",
+			Name:       "重试不重复",
+			TrackCount: total,
+			Tracks:     slices.Clone(headTracks),
+			TrackIDs:   slices.Clone(ids),
+		}, nil
+	}
+	fetchPlaylistDetails = func(ctx context.Context, source string, chunk []string) ([]music.Track, error) {
+		if failMid.Load() {
+			select {
+			case <-releaseFirst:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if chunk[0] == "401" {
+				return nil, errors.New("middle batch failed")
+			}
+		}
+		out := make([]music.Track, len(chunk))
+		for i, id := range chunk {
+			out[i] = music.Track{ID: id, Source: source, Name: "Song " + id, Duration: 180000}
+		}
+		return out, nil
+	}
+
+	a := newTestApp()
+	a.route = route{page: pagePlaylist, ref: ref}
+	pump := newMainPump(a)
+
+	a.askPlaylist(ref)
+	pump.waitUntil(t, func() bool { return a.playlists[ref] != nil && a.plLoads[ref] != nil })
+	a.playList(a.playlists[ref].Tracks, false)
+	close(releaseFirst)
+	pump.waitUntil(t, func() bool { return a.plLoads[ref] == nil })
+	if !a.plIncomplete[ref] {
+		t.Fatal("expected playlist marked incomplete after middle batch failure")
+	}
+	queueBeforeRetry := len(a.pl.Queue())
+
+	// Retry: page reaches full 900 tracks, old queue must not gain duplicates.
+	failMid.Store(false)
+	a.askPlaylist(ref)
+	pump.waitUntil(t, func() bool { return !a.playlistHydrating(ref) && len(a.playlists[ref].Tracks) == total })
+	if got := len(a.pl.Queue()); got != queueBeforeRetry {
+		t.Fatalf("retry mutated old load's queue: len=%d, want %d", got, queueBeforeRetry)
+	}
+}
+
+// Whole-playlist actions (loadPlaylist with thenPlay, queuePlaylist, and
+// private-message play) must not treat a partial or incomplete cache as full.
+func TestProgressivePlaylistWholeOpsDoNotUsePartialCache(t *testing.T) {
+	oldHead, oldDetails, oldFetch := fetchPlaylistHead, fetchPlaylistDetails, fetchPlaylist
+	t.Cleanup(func() {
+		fetchPlaylistHead, fetchPlaylistDetails, fetchPlaylist = oldHead, oldDetails, oldFetch
+	})
+
+	ref := neteaseRef(109)
+	ids := make([]string, 500)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%d", i+1)
+	}
+	headTracks := make([]music.Track, 100)
+	for i := range headTracks {
+		headTracks[i] = fixtureTrack(int64(i+1), music.Track{Name: fmt.Sprintf("Song %d", i+1), Duration: 180000})
+	}
+	fetchPlaylistHead = func(_ context.Context, _ music.Ref, _ int) (*music.Playlist, error) {
+		return &music.Playlist{
+			ID:         "109",
+			Name:       "整单测试",
+			TrackCount: len(ids),
+			Tracks:     slices.Clone(headTracks),
+			TrackIDs:   slices.Clone(ids),
+		}, nil
+	}
+	fetchPlaylistDetails = func(_ context.Context, source string, chunk []string) ([]music.Track, error) {
+		out := make([]music.Track, len(chunk))
+		for i, id := range chunk {
+			out[i] = music.Track{ID: id, Source: source, Name: "Song " + id, Duration: 180000}
+		}
+		return out, nil
+	}
+
+	a := newTestApp()
+	a.playlists[ref] = &music.Playlist{ID: "109", Name: "整单测试", TrackCount: 500, Tracks: slices.Clone(headTracks)}
+	a.plIncomplete = map[music.Ref]bool{ref: true}
+	pump := newMainPump(a)
+
+	// Card play on an incomplete cache must resume loading and fill all 500 tracks.
+	a.loadPlaylist(ref, true)
+	pump.waitUntil(t, func() bool { return !a.playlistHydrating(ref) && len(a.playlists[ref].Tracks) == 500 })
+	if got := len(a.pl.Queue()); got != 500 {
+		t.Fatalf("loadPlaylist(thenPlay) on incomplete cache queued %d, want 500", got)
+	}
+
+	// private_message_play and queuePlaylist must not use an incomplete cache.
+	calledFull := atomic.Int32{}
+	fetchPlaylist = func(got music.Ref) (*music.Playlist, error) {
+		if got == ref {
+			calledFull.Add(1)
+		}
+		return &music.Playlist{
+			ID:     "109",
+			Name:   "整单测试",
+			Tracks: []music.Track{fixtureTrack(9001, music.Track{Name: "Full 1"}), fixtureTrack(9002, music.Track{Name: "Full 2"})},
+		}, nil
+	}
+	a.profile = &music.Account{ID: "1"}
+	a.dm.open = true
+	a.plIncomplete[ref] = true
+	a.playlists[ref].Tracks = slices.Clone(headTracks)
+	a.playPrivateMedia(music.MessageMedia{Kind: "playlist", ID: "109"})
+	pump.waitUntil(t, func() bool { return calledFull.Load() == 1 })
+	a.queuePlaylist(ref)
+	pump.waitUntil(t, func() bool { return calledFull.Load() == 2 })
+}
+
+// playlistChanged cancels an active background load for that playlist so the
+// immediate reload proceeds instead of being blocked by the stale plLoads entry.
+func TestProgressivePlaylistChangedCancelsActiveLoadAndReloads(t *testing.T) {
+	oldHead, oldDetails := fetchPlaylistHead, fetchPlaylistDetails
+	t.Cleanup(func() { fetchPlaylistHead, fetchPlaylistDetails = oldHead, oldDetails })
+
+	ref := neteaseRef(110)
+	var headCalls, detailCalls atomic.Int32
+	started := make(chan struct{}, 1)
+	canceled := make(chan struct{})
+	var closeOnce sync.Once
+	fetchPlaylistHead = func(_ context.Context, _ music.Ref, _ int) (*music.Playlist, error) {
+		if headCalls.Add(1) == 1 {
+			return &music.Playlist{
+				ID:         "110",
+				Name:       "旧歌单",
+				TrackCount: 2,
+				Tracks:     []music.Track{fixtureTrack(1, music.Track{Name: "Old 1"})},
+				TrackIDs:   []string{"1", "2"},
+			}, nil
+		}
+		return &music.Playlist{
+			ID:         "110",
+			Name:       "新歌单",
+			TrackCount: 2,
+			Tracks:     []music.Track{fixtureTrack(1, music.Track{Name: "New 1"}), fixtureTrack(3, music.Track{Name: "New 3"})},
+			TrackIDs:   []string{"1", "3"},
+		}, nil
+	}
+	fetchPlaylistDetails = func(ctx context.Context, source string, chunk []string) ([]music.Track, error) {
+		if detailCalls.Add(1) == 1 {
+			started <- struct{}{}
+			<-ctx.Done()
+			closeOnce.Do(func() { close(canceled) })
+			return nil, ctx.Err()
+		}
+		out := make([]music.Track, len(chunk))
+		for i, id := range chunk {
+			out[i] = music.Track{ID: id, Source: source, Name: "New " + id, Duration: 180000}
+		}
+		return out, nil
+	}
+
+	a := newTestApp()
+	a.route = route{page: pagePlaylist, ref: ref}
+	pump := newMainPump(a)
+
+	a.askPlaylist(ref)
+	pump.waitUntil(t, func() bool { return a.plLoads[ref] != nil })
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial detail worker did not start")
+	}
+
+	// Mutating the playlist while hydrating must cancel the old load and reload.
+	a.playlistChanged(ref)
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("playlistChanged did not cancel the stale background load")
+	}
+	pump.waitUntil(t, func() bool {
+		return a.playlists[ref] != nil && !a.playlistHydrating(ref) && a.playlists[ref].Name == "新歌单"
+	})
+	if len(a.playlists[ref].Tracks) != 2 || a.playlists[ref].Tracks[1].ID != "3" {
+		t.Fatalf("reloaded tracks = %+v, want IDs [1, 3]", a.playlists[ref].Tracks)
+	}
+}
+
+// Reordering songs in playlist B must not abort an active background hydration
+// of playlist A.
+func TestProgressivePlaylistOtherOrderEditDoesNotCancelHydration(t *testing.T) {
+	oldHead, oldDetails := fetchPlaylistHead, fetchPlaylistDetails
+	t.Cleanup(func() { fetchPlaylistHead, fetchPlaylistDetails = oldHead, oldDetails })
+
+	refA, refB := neteaseRef(111), neteaseRef(112)
+	ids := make([]string, 500)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%d", i+1)
+	}
+	headTracks := make([]music.Track, 100)
+	for i := range headTracks {
+		headTracks[i] = fixtureTrack(int64(i+1), music.Track{Name: fmt.Sprintf("A %d", i+1), Duration: 180000})
+	}
+	release := make(chan struct{})
+	fetchPlaylistHead = func(_ context.Context, _ music.Ref, _ int) (*music.Playlist, error) {
+		return &music.Playlist{
+			ID:         "111",
+			Name:       "歌单A",
+			TrackCount: len(ids),
+			Tracks:     slices.Clone(headTracks),
+			TrackIDs:   slices.Clone(ids),
+		}, nil
+	}
+	fetchPlaylistDetails = func(ctx context.Context, source string, chunk []string) ([]music.Track, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		out := make([]music.Track, len(chunk))
+		for i, id := range chunk {
+			out[i] = music.Track{ID: id, Source: source, Name: "A " + id, Duration: 180000}
+		}
+		return out, nil
+	}
+
+	a := newTestApp()
+	a.route = route{page: pagePlaylist, ref: refA}
+	pump := newMainPump(a)
+	a.askPlaylist(refA)
+	pump.waitUntil(t, func() bool { return a.playlists[refA] != nil && a.plLoads[refA] != nil })
+	a.playList(a.playlists[refA].Tracks, false)
+
+	// Reorder unrelated playlist B while A is hydrating.
+	a.bumpOrderRev(refB)
+
+	close(release)
+	pump.waitUntil(t, func() bool { return !a.playlistHydrating(refA) })
+	if len(a.playlists[refA].Tracks) != len(ids) || len(a.pl.Queue()) != len(ids) {
+		t.Fatalf("playlist A tracks=%d queue=%d, want %d", len(a.playlists[refA].Tracks), len(a.pl.Queue()), len(ids))
+	}
+}
+
+// A <=100 track playlist whose initial privilege detail request failed must
+// re-verify privileges on reopen instead of short-circuiting via reuse.
+func TestProgressivePlaylistSmallHeadPrivilegeFailureRetriesOnReopen(t *testing.T) {
+	oldHead, oldDetails := fetchPlaylistHead, fetchPlaylistDetails
+	t.Cleanup(func() { fetchPlaylistHead, fetchPlaylistDetails = oldHead, oldDetails })
+
+	ref := neteaseRef(113)
+	headTracks := []music.Track{
+		fixtureTrack(1, music.Track{Name: "VIP Song", Duration: 180000, Unavailable: true}),
+		fixtureTrack(2, music.Track{Name: "Free Song", Duration: 180000, Unavailable: false}),
+	}
+	var detailAttempts atomic.Int32
+	fetchPlaylistHead = func(_ context.Context, _ music.Ref, _ int) (*music.Playlist, error) {
+		return &music.Playlist{
+			ID:         "113",
+			Name:       "小歌单",
+			TrackCount: 2,
+			Tracks:     slices.Clone(headTracks),
+			TrackIDs:   []string{"1", "2"},
+		}, nil
+	}
+	fetchPlaylistDetails = func(_ context.Context, source string, chunk []string) ([]music.Track, error) {
+		if detailAttempts.Add(1) == 1 {
+			return nil, errors.New("privilege check failed")
+		}
+		out := make([]music.Track, len(chunk))
+		for i, id := range chunk {
+			out[i] = music.Track{
+				ID:          id,
+				Source:      source,
+				Name:        "Detail " + id,
+				Duration:    180000,
+				Unavailable: false,
+				Extra:       json.RawMessage(`{"privilege":{"pl":320000,"st":0}}`),
+			}
+		}
+		return out, nil
+	}
+
+	a := newTestApp()
+	pump := newMainPump(a)
+
+	// First open: head has both songs, but privilege detail call fails.
+	a.askPlaylist(ref)
+	pump.waitUntil(t, func() bool { return a.playlists[ref] != nil && a.plLoads[ref] == nil })
+	if !a.plIncomplete[ref] || !a.plPrivPending[ref] || !a.playlists[ref].Tracks[0].Unavailable {
+		t.Fatalf("after first failure: incomplete=%v privPending=%v unavail=%v", a.plIncomplete[ref], a.plPrivPending[ref], a.playlists[ref].Tracks[0].Unavailable)
+	}
+
+	// Second open: must retry details and flip track 1 to playable.
+	a.askPlaylist(ref)
+	pump.waitUntil(t, func() bool { return !a.playlistHydrating(ref) })
+	if detailAttempts.Load() < 2 {
+		t.Fatalf("detailAttempts = %d, want >= 2", detailAttempts.Load())
+	}
+	if a.playlists[ref].Tracks[0].Unavailable {
+		t.Fatal("reopen did not refresh VIP track availability")
+	}
+}
