@@ -114,6 +114,8 @@ func (a *app) signedIn(prof *music.Account) {
 	a.likedPrograms, a.askedPrograms = nil, nil
 	// What the listener may play, and follows, changed: load the pages
 	// again.
+	a.cancelAllPlaylistLoads(nil)
+	a.deferredLibrarySync = false
 	a.playlists = map[music.Ref]*music.Playlist{}
 	a.loadingPl = map[music.Ref]bool{}
 	a.plErr = map[music.Ref]string{}

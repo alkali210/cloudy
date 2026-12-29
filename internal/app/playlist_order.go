@@ -94,7 +94,7 @@ func (a *app) orderable(tracks []music.Track) *music.Playlist {
 		return nil
 	}
 	pl := a.playlists[a.route.ref]
-	if pl == nil || len(pl.Tracks) != len(tracks) {
+	if pl == nil || a.playlistHydrating(a.route.ref) || len(pl.Tracks) != len(tracks) {
 		return nil
 	}
 	return pl

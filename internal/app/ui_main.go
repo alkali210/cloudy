@@ -557,8 +557,14 @@ func (a *app) load(r route) {
 	case pageHome:
 		a.freshenHome()
 	case pagePlaylist:
-		a.refreshLibrary(time.Now())
-		a.loadPlaylist(r.ref, false)
+		if a.playlists[r.ref] == nil {
+			// Avoid competing with initial playlist loading on the plugin VM.
+			a.deferredLibrarySync = true
+			a.loadPlaylist(r.ref, false)
+		} else {
+			a.refreshLibrary(time.Now())
+			a.loadPlaylist(r.ref, false)
+		}
 	case pageSearch:
 		a.loadSearch(r, false)
 	case pageArtist:
@@ -1132,38 +1138,17 @@ func (a *app) askPlaylist(ref music.Ref) {
 	if a.isLikedPlaylist(ref) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(ref) {
 		return
 	}
-	if a.playlists[ref] != nil && time.Since(a.playlistAt[ref]) < personalRefreshGap {
+	if a.playlists[ref] != nil && !a.plIncomplete[ref] && time.Since(a.playlistAt[ref]) < personalRefreshGap {
 		return
 	}
-	if a.loadingPl[ref] {
+	if a.loadingPl[ref] || a.plLoads[ref] != nil {
 		return
 	}
 	a.loadingPl[ref] = true
 	delete(a.plErr, ref)
 	gen := a.accountGen
 	revision, order := a.likeRevision, a.orderRevision
-	go func() {
-		pl, err := fetchPlaylist(ref)
-		a.post(func() {
-			if gen == a.accountGen && a.playlists[ref] != nil && (order != a.orderRevision || a.orderEdits[ref] != nil) {
-				// Songs moved meanwhile: what came may be from before.
-				delete(a.loadingPl, ref)
-				a.playWanted(ref)
-				return
-			}
-			if gen == a.accountGen && revision != a.likeRevision && a.isLikedPlaylist(ref) {
-				delete(a.loadingPl, ref)
-				// Keep a local edit on screen; an initial load can ask again.
-				if a.playlists[ref] == nil {
-					a.askPlaylist(ref)
-				} else {
-					a.playWanted(ref)
-				}
-				return
-			}
-			a.playlistAnswered(gen, ref, pl, err)
-		})
-	}()
+	a.askPlaylistProgressive(ref, gen, revision, order)
 }
 
 // say shows msg as a toast saying the state of what, a switch turned or a

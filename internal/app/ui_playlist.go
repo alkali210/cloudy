@@ -457,6 +457,7 @@ func (a *app) playPicked(tracks []music.Track, i int) {
 		return
 	}
 	a.pl.PlayQueue(tracks, i)
+	a.maybeAttachPlaylistQueue(tracks)
 }
 
 // queueShown is what plays as the song at i of the songs the page lists is
@@ -508,12 +509,14 @@ func (a *app) playList(tracks []music.Track, shuffled bool) {
 		// Shuffled, from any song that plays: not always the first.
 		a.pl.SetMode(player.ModeShuffle)
 		a.pl.PlayQueue(tracks, randomPlayable(tracks))
+		a.maybeAttachPlaylistQueue(tracks)
 		return
 	}
 	if a.pl.Shuffle() {
 		a.pl.ToggleShuffle()
 	}
 	a.pl.PlayQueue(tracks, firstPlayable(tracks))
+	a.maybeAttachPlaylistQueue(tracks)
 }
 
 // randomPlayable returns where a song that plays is in tracks, picked at
@@ -655,7 +658,7 @@ func (a *app) listTools(tracks, shown func() []music.Track) {
 				if strings.TrimSpace(v.query) != "" {
 					return fmt.Sprintf("找到 %d 首", len(shown()))
 				}
-				if all, ok := a.artistSongsInAll(tracks()); ok && !open {
+				if all, ok := a.listSongsInAll(tracks()); ok && !open {
 					// How long they play is known once all are loaded.
 					return fmt.Sprintf("共 %d 首 · 已加载 %d 首", all, len(tracks()))
 				}

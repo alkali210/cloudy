@@ -73,12 +73,17 @@ func (a *app) trimPageCaches() {
 	showing := func(page pageKind, id music.Ref) bool { return a.route.page == page && a.route.ref == id }
 	before := len(a.playlists)
 	trimMap(a.playlists, maxCachedPlaylists, seen(pagePlaylist), func(id music.Ref, _ *music.Playlist) bool {
-		return showing(pagePlaylist, id) || a.isLikedPlaylist(id) || a.loadingPl[id] || a.batch.on && a.batch.playlist == id
+		return showing(pagePlaylist, id) || a.isLikedPlaylist(id) || a.loadingPl[id] || a.plLoads[id] != nil || a.playlistQueueActive(id) || a.batch.on && a.batch.playlist == id
 	})
 	if len(a.playlists) != before {
 		for id := range a.playlistAt {
 			if a.playlists[id] == nil {
 				delete(a.playlistAt, id)
+			}
+		}
+		for id := range a.plIncomplete {
+			if a.playlists[id] == nil {
+				delete(a.plIncomplete, id)
 			}
 		}
 		for id := range a.plErr {

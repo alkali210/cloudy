@@ -142,6 +142,7 @@ func accountID(prof *music.Account) string {
 // forgetSource drops the pages of a source, which were someone else's.
 func (a *app) forgetSource(id string) {
 	of := func(ref music.Ref) bool { return ref.Source == id }
+	a.cancelAllPlaylistLoads(of)
 	maps.DeleteFunc(a.playlists, func(r music.Ref, _ *music.Playlist) bool { return of(r) })
 	maps.DeleteFunc(a.loadingPl, func(r music.Ref, _ bool) bool { return of(r) })
 	maps.DeleteFunc(a.plErr, func(r music.Ref, _ string) bool { return of(r) })

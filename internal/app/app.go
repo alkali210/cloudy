@@ -181,9 +181,13 @@ type app struct {
 	homeGen           int       // counts loads of the home page, to drop what an old one gives
 	homeAt            time.Time // when what the home page shows was asked for
 
-	playlists  map[music.Ref]*music.Playlist
-	loadingPl  map[music.Ref]bool
-	plErr      map[music.Ref]string
+	playlists           map[music.Ref]*music.Playlist
+	loadingPl           map[music.Ref]bool
+	plLoads             map[music.Ref]*playlistLoad
+	plIncomplete        map[music.Ref]bool
+	plQueue             *playlistQueue
+	deferredLibrarySync bool
+	plErr               map[music.Ref]string
 	artists    map[music.Ref]*artistData
 	artistTab  int // what an artist's page lists: artistHot, artistLatest, artistAlbums or artistEvents
 	albums     map[music.Ref]*albumData

@@ -99,3 +99,27 @@ func TestClear(t *testing.T) {
 		t.Errorf("left %d songs, current %v, at %d", len(p.Queue()), p.Current(), p.at)
 	}
 }
+
+// Appending newly loaded playlist tracks keeps the current song and history
+// intact in both sequential and shuffle modes.
+func TestAppendQueue(t *testing.T) {
+	p := queued(1, 1, 2, 3)
+	if n := p.AppendQueue([]music.Track{{Source: "netease", ID: "4"}, {Source: "netease", ID: "5"}}); n != 2 {
+		t.Fatalf("added %d, want 2", n)
+	}
+	if got := playOrder(p); !slices.Equal(got, []int64{1, 2, 3, 4, 5}) || p.at != 1 {
+		t.Fatalf("sequential order %v at %d", got, p.at)
+	}
+
+	ps := queued(1, 1, 2, 3)
+	ps.shuffle = true
+	before := slices.Clone(playOrder(ps)[:ps.at+1])
+	ps.AppendQueue([]music.Track{{Source: "netease", ID: "4"}, {Source: "netease", ID: "5"}, {Source: "netease", ID: "6"}})
+	got := playOrder(ps)
+	if !slices.Equal(got[:ps.at+1], before) {
+		t.Fatalf("shuffle changed played prefix: got %v want prefix %v", got[:ps.at+1], before)
+	}
+	if len(got) != 6 {
+		t.Fatalf("shuffle queue len = %d, want 6", len(got))
+	}
+}

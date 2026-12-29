@@ -22,7 +22,7 @@ var batchLikePause = 100 * time.Millisecond
 func (a *app) playlistDetailsMenu(ref music.Ref, pl *music.Playlist) [][]menuAction {
 	mine := a.editable(ref)
 	var songs []menuAction
-	if (mine != nil || a.profile != nil && a.isLikedPlaylist(ref) && a.orderedHere(ref)) && len(pl.Tracks) > 1 && sourceExtensions(ref).Library != nil {
+	if (mine != nil || a.profile != nil && a.isLikedPlaylist(ref) && a.orderedHere(ref)) && !a.playlistHydrating(ref) && len(pl.Tracks) > 1 && sourceExtensions(ref).Library != nil {
 		songs = append(songs, menuAction{label: "调整顺序", icon: iconReorder, do: func() { a.startOrder(ref) }})
 	}
 	songs = append(songs, menuAction{label: "批量操作", icon: iconCheck, do: func() { a.startBatch(ref) }})

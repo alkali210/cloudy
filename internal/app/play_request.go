@@ -48,5 +48,6 @@ func (a *app) playWanted(ref music.Ref) {
 			return
 		}
 		a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
+		a.attachPlaylistQueue(ref)
 	}
 }
