@@ -479,3 +479,35 @@ func TestMultiSessionWaitListUnsupportedFallback(t *testing.T) {
 		t.Fatalf("expected unsupported WaitList to be called once, got %d", api.calls)
 	}
 }
+
+// A vote does not force a seek on a partial echo. Only an authoritative
+// change of request advances the room, including a repeat of the same song.
+func TestMultiSessionSkipVote(t *testing.T) {
+	now := time.Now()
+	cur := music.MultiRoomSong{Song: "300", BizID: "first"}
+	api := &fakeMultiAPI{state: music.MultiRoomState{
+		Room:     &music.MultiRoom{ID: "room", Creator: "owner"},
+		Playback: &music.MultiRoomPlayback{Play: &cur, PlayedMS: 24000, DurationMS: 180000, Version: 2},
+	}}
+	s := NewMulti(api, "guest", func() time.Time { return now })
+	if _, _, ok, err := s.Restore(); !ok || err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	op := music.MultiSongOp{Type: music.MultiOpSwitch, Song: cur.Song, BizID: cur.BizID, Vote: true}
+	api.opRes = music.MultiSongOpResult{OK: true, Playback: &music.MultiRoomPlayback{Play: &cur}}
+	if f, _, err := s.Operate(t.Context(), op); f != nil || err != nil {
+		t.Fatalf("echo: %+v %v", f, err)
+	}
+	if _, p, _ := s.Position(); p != 24*time.Second {
+		t.Fatalf("vote reset clock: %v", p)
+	}
+	next := music.MultiRoomSong{Song: "300", BizID: "repeat"}
+	api.opRes.Playback = &music.MultiRoomPlayback{Play: &next, Version: 3}
+	f, _, err := s.Operate(t.Context(), op)
+	if err != nil || f == nil || !f.SongChanged || f.Play.BizID != "repeat" {
+		t.Fatalf("switch: %+v %v", f, err)
+	}
+	if _, _, err := s.Operate(t.Context(), op); !errors.Is(err, music.ErrRefused) || len(api.ops) != 2 {
+		t.Fatalf("stale vote reached the room: %v %+v", err, api.ops)
+	}
+}

@@ -55,6 +55,14 @@ func (a *app) queueRows(look queueLook, rowH, coverSize float32) {
 				base := fmt.Sprintf("共 %d 首 · 接下来 %d 首", len(q.order), len(q.order)-max(q.at, 0)-1)
 				if a.inMultiTogether() {
 					switch {
+					case a.currentSkipVote().biz != "":
+						if a.together.mvoted == a.together.mcur.BizID {
+							return base + " · 已投票"
+						}
+						if a.togetherMultiCanTop() {
+							return base + " · 可顶歌 · 可投票切歌"
+						}
+						return base + " · 可投票切歌"
 					case a.togetherMultiIsHost():
 						return base + " · 房主"
 					case a.togetherMultiCanTop():
@@ -67,6 +75,14 @@ func (a *app) queueRows(look queueLook, rowH, coverSize float32) {
 			}).Style(s.FontSize(12), s.TextColor(look.head), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Tooltip(now(func() string {
 				if a.inMultiTogether() {
 					switch {
+					case a.currentSkipVote().biz != "":
+						if a.together.mvoted == a.together.mcur.BizID {
+							return "已提交切歌投票，票数达标后自动切歌"
+						}
+						if a.togetherMultiCanTop() {
+							return "右键当前歌曲可投票切歌，右键待播歌曲可顶歌或移除自己的点歌"
+						}
+						return "右键当前歌曲可投票切歌，可移除自己点的待播歌曲"
 					case a.togetherMultiCanTop() && a.togetherMultiIsHost():
 						return "右键可顶歌，房主可切下一首，可移除自己点的待播歌曲"
 					case a.togetherMultiCanTop():
@@ -289,10 +305,15 @@ func (a *app) queuedRow(tr func() *music.Track, n func() int, playing, inHand, m
 	})
 	a.contextMenu(row, look.dark, func() [][]menuAction {
 		curTr := tr()
-		acts := a.songActions(curTr, music.Ref{})
+		// A pending request may have the same track ID as the playing one.
+		// Only the playing row can offer the skip vote.
+		acts := a.songActionsNext(curTr, music.Ref{}, true)
 		if a.inMultiTogether() {
 			entry, hasEntry := roomEntry()
 			var roomActs []menuAction
+			if ui.Untrack(playing) {
+				roomActs = a.skipVoteActions(curTr)
+			}
 			if !ui.Untrack(playing) && a.togetherMultiCanTop() && hasEntry && entry.BizID != "" {
 				if a.togetherMultiTopped(entry) {
 					roomActs = append(roomActs, menuAction{label: "已顶歌", icon: iconCheck, locked: "这首歌已经顶过啦"})

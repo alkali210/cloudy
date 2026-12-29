@@ -104,9 +104,13 @@ func (a *app) coverAction(tr *music.Track) menuAction {
 // coverContext uses the same glass pane and row styling as the song menu.
 func (a *app) coverContext(el ui.Element, tr func() *music.Track) {
 	a.contextMenu(el, false, func() [][]menuAction {
-		if tr().Album.ImageURL == "" {
+		actions := a.skipVoteActions(tr())
+		if tr().Album.ImageURL != "" {
+			actions = append(actions, a.coverAction(tr()))
+		}
+		if len(actions) == 0 {
 			return nil
 		}
-		return [][]menuAction{{a.coverAction(tr())}}
+		return [][]menuAction{actions}
 	}, func(ink paneInk) { a.songHead(tr())(ink) })
 }

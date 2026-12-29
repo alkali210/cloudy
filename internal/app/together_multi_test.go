@@ -685,7 +685,7 @@ func TestTogetherMultiHostVsGuestPermissions(t *testing.T) {
 		}
 		api.mu.Unlock()
 		if n > 0 {
-			if op.Type != music.MultiOpSwitch || op.Song != "1" || op.BizID != "b1" {
+			if op.Type != music.MultiOpSwitch || op.Vote || op.Song != "1" || op.BizID != "b1" {
 				t.Fatalf("host Next op = %+v, want SWITCH song 1 biz b1", op)
 			}
 			break

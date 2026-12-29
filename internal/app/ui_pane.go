@@ -324,7 +324,12 @@ func (a *app) contextMenu(el ui.Element, onDark bool, groups func() [][]menuActi
 			a.shutMenu()
 			return
 		}
-		a.openMenu(at.X, at.Y, at.Y, onDark, groups(), head)
+		// Some targets, like the playing title, only have actions in a room.
+		items := groups()
+		if len(items) == 0 {
+			return
+		}
+		a.openMenu(at.X, at.Y, at.Y, onDark, items, head)
 		a.menu.source, a.menu.srcAt = el, el.LayoutBounds()
 	})
 }

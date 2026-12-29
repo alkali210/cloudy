@@ -22,7 +22,27 @@ var copyText = func(text string) error { return mygo.Clipboard.Write(transfer.Te
 // adding it to a playlist or taking it out of pid, the playlist it is
 // listed in, if set.
 func (a *app) songActions(tr *music.Track, pid music.Ref) [][]menuAction {
-	return a.songActionsNext(tr, pid, true)
+	groups := a.songActionsNext(tr, pid, true)
+	if vote := a.skipVoteActions(tr); len(vote) != 0 {
+		groups = append([][]menuAction{vote}, groups...)
+	}
+	return groups
+}
+
+// Preserve the request that the listener saw, even if the menu outlives it.
+func (a *app) skipVoteActions(tr *music.Track) []menuAction {
+	v := a.currentSkipVote()
+	if v.biz == "" || v.song != roomSong(tr) {
+		return nil
+	}
+	if a.together.mvoted == v.biz {
+		return []menuAction{{label: "已投票", icon: iconCheck, locked: "已提交切歌投票，票数达标后自动切歌"}}
+	}
+	act := menuAction{label: "投票切歌", icon: iconVote, do: func() { a.voteToSkip(v) }}
+	if a.together.busy != "" {
+		act.locked = "请稍候"
+	}
+	return []menuAction{act}
 }
 
 // songActionsNext is songActions with 下一首播放 or without it: the player
@@ -265,6 +285,7 @@ func (a *app) songMenuOf(tr func() *music.Track, onDark bool, size float32, colo
 		if q := a.qualityAction(tr); len(q.sub[0]) > 1 {
 			first = append(first, q)
 		}
+		first = append(first, a.skipVoteActions(tr)...)
 		groups := [][]menuAction{append(first, a.nextActions(*tr)...)}
 		if extra != nil {
 			groups = append(groups, extra()...)
@@ -303,6 +324,18 @@ func (a *app) compactPlayerActions(tr *music.Track) []menuAction {
 		}})
 	}
 	return actions
+}
+
+// playingSongContext takes the title and the actions from the same song.
+func (a *app) playingSongContext(el ui.Element, tr func() *music.Track) {
+	var song music.Track
+	a.contextMenu(el, false, func() [][]menuAction {
+		if !a.inMultiTogether() || tr() == nil {
+			return nil
+		}
+		song = *tr()
+		return a.songActions(&song, music.Ref{})
+	}, func(ink paneInk) { a.songHead(&song)(ink) })
 }
 
 // songContext opens the menu of tr, listed in pid if set, on a right click

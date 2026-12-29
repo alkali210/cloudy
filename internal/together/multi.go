@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,14 @@ type MultiRoom struct {
 	Permission    music.MultiRoomPermission
 	OnlineSeconds int64
 	NextAddAt     time.Time
+}
+
+// CanVoteSkip keeps the regular room's vote separate from a host's
+// immediate switch and from special room management operations.
+func (r MultiRoom) CanVoteSkip(me, biz string) bool {
+	biz = strings.TrimSpace(biz)
+	return r.ID != "" && me != "" && biz != "" && biz != "0" && biz != "-1" &&
+		!r.Permission.SpecialOperate && !(me == r.Creator && r.Permission.SwitchSong)
 }
 
 // MultiSession keeps a player in step with a multi-person listening room of a
@@ -327,9 +336,16 @@ func (s *MultiSession) Operate(ctx context.Context, op music.MultiSongOp) (*Mult
 	defer s.op.Unlock()
 	s.mu.Lock()
 	id, stale := s.room.ID, s.gen != gen
+	// A heartbeat can have advanced the room while the vote waited for
+	// s.op, even to another request for the same song.
+	validVote := !op.Vote || (op.Type == music.MultiOpSwitch && s.room.CanVoteSkip(s.me, op.BizID) &&
+		op.Song != "" && op.Song == s.playSong && op.BizID == s.playBizID)
 	s.mu.Unlock()
 	if id == "" || stale {
 		return nil, "", ErrEnded
+	}
+	if !validVote {
+		return nil, "", music.Fail(music.ErrRefused, "房间状态已更新，请重新选择歌曲")
 	}
 	sent := s.now()
 	res, err := s.api.Operate(ctx, id, op)
@@ -349,6 +365,14 @@ func (s *MultiSession) Operate(ctx context.Context, op music.MultiSongOp) (*Mult
 	}
 	s.mu.Unlock()
 	var f *MultiFollow
+	// A vote can echo just the current request without the room clock.
+	// Do not seek, reset the queue or unpause on that acknowledgement.
+	if op.Vote && res.Playback != nil {
+		play := res.Playback.Play
+		if play == nil || (play.Song == op.Song && (play.BizID == "" || play.BizID == op.BizID)) {
+			res.Playback = nil
+		}
+	}
 	if res.Playback != nil {
 		refreshFull := res.OK && (op.Type == music.MultiOpAdd || op.Type == music.MultiOpTop || op.Type == music.MultiOpRemove || op.Type == music.MultiOpSwitch)
 		var applyErr error

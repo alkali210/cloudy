@@ -882,6 +882,9 @@ const (
 
 // MultiSongOp requests one song operation in a multi-person room.
 type MultiSongOp struct {
+	// Vote asks the room to count a SWITCH for this request. Only a
+	// new playback snapshot means the room has advanced.
+	Vote  bool   `json:"vote,omitempty"`
 	Type  string `json:"type"`
 	Song  string `json:"song"`
 	BizID string `json:"bizId,omitempty"`

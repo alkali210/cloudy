@@ -683,6 +683,7 @@ func (a *app) npInfo(v *npView, titleSize func() float32) {
 		}
 	})
 	line, title := a.marqueeLine("np-title", func() string { return v.tr().Name }, titleSize, 700, -0.3)
+	a.playingSongContext(line, v.tr)
 	// Match fly-title's grayscale glyph coverage so landing on Windows
 	// does not snap from grayscale AA to ClearType RGB subpixel fringes
 	// after the opening motion finishes.

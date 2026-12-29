@@ -484,7 +484,7 @@ func (a *app) transportRow(color, dim, on func() style.Color, size float32, noMo
 		play = playButton(pl.Playing, size*1.25, color).OnClick(pl.TogglePlay)
 		iconButton(iconNext, size*0.85, color, func() string {
 			if inMulti() && !canNext() {
-				return "仅房主可切歌"
+				return "仅房主可直接切歌"
 			}
 			return "下一首"
 		}).Style(style.When(func() bool { return !canNext() }, style.Opacity(0.32))).OnClick(a.controlNext)
@@ -791,6 +791,7 @@ func (a *app) barSong(tr func() *music.Track, spinning func() bool, cover func()
 			by(func() music.TrackKey { return tr().Key() }, func(music.TrackKey) {
 				tr := staying(tr)
 				line, title := a.marqueeLine("bar-title", func() string { return tr().Name }, just(float32(13.5)), 600, 0)
+				a.playingSongContext(line, tr)
 				line.Label("播放栏歌名").Tooltip(now(func() string { return tr().Name })).Style(
 					style.Enter(style.Opacity(0), style.Y(10)), style.Exit(style.Opacity(0), style.Y(-10)),
 					ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: motionPane}))

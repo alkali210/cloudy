@@ -584,6 +584,21 @@ func (a *app) roomQueueView(ink paneInk, tick func() int) {
 				}, nil, func() bool {
 					return t.busy != "" || a.togetherMultiLiked(t.mcur)
 				}, false).OnClick(a.togetherMultiLikeSong)
+				by(a.currentSkipVote, func(v skipVote) {
+					if v.biz == "" {
+						return
+					}
+					when(func() bool { return t.mvoted == v.biz }, func() {
+						ui.Row().Style(s.Height(32), s.PaddingX(8), s.Gap(2), s.Shrink(0), s.Align(s.Center), s.TextColor(ink.muted)).
+							Tooltip("票数达标后自动切歌").Children(func() {
+							ui.Icon(iconCheck).Style(s.Width(12), s.Height(12))
+							ui.Text("已投票").Style(s.FontSize(14), s.FontWeight(500), s.SingleLine(true))
+						})
+					}, func() {
+						settingAction(ink, pal.accent, "投票切歌", nil, func() bool { return t.busy != "" }, false).
+							Tooltip("票数达标后自动切歌").OnClick(func() { a.voteToSkip(v) })
+					})
+				})
 				when(a.togetherMultiCanSwitch, func() {
 					settingAction(ink, pal.accent, "切歌", nil, func() bool { return t.busy != "" }, false).OnClick(a.togetherMultiSwitchSong)
 				})
@@ -605,6 +620,9 @@ func (a *app) roomQueueView(ink paneInk, tick func() int) {
 				}
 				if a.togetherMultiCanAdd() {
 					return "右键歌曲可点歌"
+				}
+				if a.currentSkipVote().biz != "" {
+					return "票数达标后自动切歌"
 				}
 				if a.togetherMultiCanTop() {
 					return "可顶歌 · 仅房主可切歌"

@@ -145,7 +145,7 @@ func (a *app) controlNext() {
 		if a.togetherMultiCanSwitch() {
 			a.togetherMultiSwitchSong()
 		} else {
-			a.say("together", "仅房主可切歌")
+			a.say("together", "仅房主可直接切歌")
 		}
 		return
 	}
@@ -453,7 +453,7 @@ func (a *app) togetherMultiEnter(room together.MultiRoom, follow *together.Multi
 	t.friendsOpen, t.friendsQuery = false, ""
 	t.mmembers, t.mmembersRoom, t.mmembersAt, t.mmembersAsking = nil, "", time.Time{}, false
 	t.mredHeart = ""
-	t.mcur, t.mqueue = music.MultiRoomSong{}, nil
+	t.mcur, t.mqueue, t.mvoted = music.MultiRoomSong{}, nil, ""
 	t.musers, t.muserAsked = map[string]music.User{}, map[string]bool{}
 	t.mliked, t.mtopped = map[string]bool{}, map[string]bool{}
 	a.togetherMultiRememberRoom(room)
@@ -655,7 +655,7 @@ func (a *app) togetherMultiPlay(f *together.MultiFollow, fresh bool) {
 	t.fresh = false
 	prevSong := t.mcur.Song
 	if prevSong != f.Play.Song || t.mcur.BizID != f.Play.BizID {
-		t.mredHeart = ""
+		t.mredHeart, t.mvoted = "", ""
 	}
 	t.mcur = f.Play
 	t.mqueue = slices.Clone(f.Next)
@@ -762,6 +762,33 @@ func (a *app) reportRoomHeart(id music.Ref, target roomHeart) {
 	}()
 }
 
+// A menu can stay open across a track change or a new room. Bind the
+// vote to the exact request shown when it opened, including repeats.
+type skipVote struct {
+	gen             int
+	room, song, biz string
+}
+
+func (a *app) currentSkipVote() skipVote {
+	t := &a.together
+	if !a.inMultiTogether() || t.ms == nil || a.profile == nil || !t.mroom.CanVoteSkip(a.profile.ID, t.mcur.BizID) ||
+		t.mcur.Song == "" || t.mcur.Song != roomSong(a.pl.Current()) {
+		return skipVote{}
+	}
+	return skipVote{t.gen, t.mroom.ID, t.mcur.Song, t.mcur.BizID}
+}
+
+func (a *app) voteToSkip(v skipVote) {
+	if v.biz == "" || a.together.mvoted == v.biz {
+		return
+	}
+	if v != a.currentSkipVote() {
+		a.say("together", "房间状态已更新，未提交投票")
+		return
+	}
+	a.togetherMultiOperate(music.MultiSongOp{Type: music.MultiOpSwitch, Vote: true, Song: v.song, BizID: v.biz}, "已提交切歌投票")
+}
+
 // togetherMultiOperate sends a song operation and applies the room's answer.
 func (a *app) togetherMultiOperate(op music.MultiSongOp, okMsg string) {
 	t := &a.together
@@ -798,6 +825,14 @@ func (a *app) togetherMultiOperate(op music.MultiSongOp, okMsg string) {
 			if follow != nil {
 				a.togetherMultiFollow(gen, follow, false)
 			}
+			// A late receipt must not overwrite the new song's announcement
+			// or mark its request as voted on.
+			if op.Vote && !errors.Is(err, together.ErrEnded) {
+				cur := a.together.mcur
+				if cur.Song != op.Song || cur.BizID != op.BizID || (follow != nil && follow.SongChanged) {
+					return
+				}
+			}
 			if err != nil {
 				if errors.Is(err, together.ErrEnded) {
 					end := togetherEnd{partner: "多人一起听", left: true, songs: int64(a.together.songs)}
@@ -813,6 +848,9 @@ func (a *app) togetherMultiOperate(op music.MultiSongOp, okMsg string) {
 				a.togetherMultiMarkIfAlready(op, msg)
 				a.say("together", msg)
 				return
+			}
+			if op.Vote {
+				a.together.mvoted = op.BizID
 			}
 			a.togetherMultiMarkDone(op)
 			a.roomActivity(time.Now())

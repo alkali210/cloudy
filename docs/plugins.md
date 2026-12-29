@@ -446,6 +446,13 @@ immediately). `together.parse` throws `multiRoom` for a multi-person link;
 `multiTogether.parse` throws `followRoom` (or returns `follow: true`) for a
 follow-listen room.
 
+For a skip vote in a regular room, `multiTogether.operate` receives
+`{type: "SWITCH", vote: true, song, bizId}`. The vote names the current
+request, including its nonempty `bizId` even when the same song repeats.
+The room decides when to switch. An acknowledgement without new playback
+leaves the current song and clock alone. Return the room's message on a
+wait or refusal. A direct host switch omits `vote`.
+
 `multiTogether.msgHistory` returns `{ messages, more, cursor }`. Only return
 records from this room visible to `viewer`. Each message has `uid` (string),
 `time` (Unix milliseconds), `type` (0 text, 1 interaction, 2 recommendation,
