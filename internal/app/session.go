@@ -152,6 +152,11 @@ func (a *app) restoreSession() {
 		return
 	}
 	a.restored = true
+	// A file opened while sign-in was pending takes precedence over the
+	// previous session, just as it does over an earlier playback link.
+	if a.pl.Choice() != 0 {
+		return
+	}
 	path, err := sessionPath()
 	if err != nil {
 		return

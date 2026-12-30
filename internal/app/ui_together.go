@@ -21,9 +21,14 @@ func (a *app) togetherDialog() {
 		ink := a.inkOn(false)
 		panel.Style(s.Width(340), s.TextColor(ink.text))
 		panel.Children(func() {
-			type at struct{ in, multi, connected bool }
-			by(func() at { return at{t.in, t.multi, t.room.Connected} }, func(is at) {
+			type at struct {
+				in, multi, connected bool
+				external             string
+			}
+			by(func() at { return at{t.in, t.multi, t.room.Connected, t.external} }, func(is at) {
 				switch {
+				case !is.in && is.external != "":
+					a.togetherInviteView(ink, is.external)
 				case !is.in:
 					a.togetherStartView(ink)
 				case is.multi:
@@ -37,6 +42,27 @@ func (a *app) togetherDialog() {
 		})
 	})
 	a.togetherEndDialog()
+}
+
+// An external invitation has no default accept action, even on Enter.
+func (a *app) togetherInviteView(ink paneInk, link string) {
+	t := &a.together
+	close := func() { t.open = false }
+	dialogHeader(ink, "网易云音乐一起听邀请", "加入后，播放列表会换成房间里的列表", close)
+	dialogFooter(func() {
+		ui.Button("取消").OnClick(close)
+		by(func() bool { return t.busy != "" }, func(busy bool) {
+			label := "加入"
+			if busy {
+				label = "正在加入…"
+			}
+			primaryButton(label, iconTogether).Disabled(busy).OnClick(func() {
+				if t.open && t.external == link && a.canJoinOrpheusInvite() {
+					a.togetherJoin(link)
+				}
+			})
+		})
+	})
 }
 
 // togetherStartView offers the ways in: an invitation found on the

@@ -87,6 +87,7 @@ type togetherState struct {
 	linkBox        ui.Element
 	link           string // what was typed or pasted in it
 	clip           string // an invitation found on the clipboard as it opened
+	external       string // an invitation opened from outside, never from the clipboard
 	friends        []music.User
 	asked          bool            // whether friends were asked for, this account
 	friendsLoading bool            // loading full friend list in background
@@ -1141,6 +1142,45 @@ func (a *app) togetherCrossfade() time.Duration {
 	return a.crossfade()
 }
 
+// Short links don't disclose their room type until the source resolves
+// them, which must wait for confirmation too.
+func isTwoTogetherLink(link string) bool {
+	u, err := url.Parse(link)
+	return err == nil && strings.TrimSuffix(u.Path, "/") == "/listen-together/share"
+}
+
+func (a *app) canJoinOrpheusInvite() bool {
+	return accountSource() == music.NetEase && a.profile != nil && a.profile.ID != ""
+}
+
+// Offer a validated link without probing the account or reading the clipboard.
+// Never change the target of a visible Join button.
+func (a *app) offerOrpheusInvite(link string) {
+	t := &a.together
+	switch {
+	case !a.canJoinOrpheusInvite():
+		a.say("together", "请先登录网易云音乐账号后再加入一起听")
+	case t.in:
+		a.say("together", "你已在一起听，请先退出当前房间")
+	case t.busy != "":
+		a.say("together", "一起听正在处理中，请稍后再试")
+	case t.open || t.endOpen:
+		if t.external != link || !t.open {
+			a.say("together", "请先关闭当前的一起听窗口，再打开邀请链接")
+		}
+	case t.s == nil && t.ms == nil:
+		a.say("together", "当前音源不支持一起听")
+	case t.ms == nil && isMultiTogetherLink(link):
+		a.say("together", "当前音源不支持多人一起听")
+	case t.s == nil && isTwoTogetherLink(link):
+		a.say("together", "当前音源不支持双人一起听")
+	default:
+		t.open, t.external = true, link
+		t.clip, t.link, t.pasting, t.song = "", "", false, nil
+	}
+	a.redraw()
+}
+
 // openTogether opens the panel of 一起听, to start from tr if not in a room.
 func (a *app) openTogether(tr *music.Track) {
 	t := &a.together
@@ -1152,6 +1192,7 @@ func (a *app) openTogether(tr *music.Track) {
 	if t.s == nil && t.ms == nil {
 		return
 	}
+	t.external = ""
 	t.open, t.song, t.pasting, t.link = true, tr, false, ""
 	t.friendsQuery = ""
 	if t.in && t.multi {

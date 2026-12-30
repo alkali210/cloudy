@@ -301,7 +301,7 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 			k.toggle("start-hidden", "开机启动时隐藏到托盘", &s.StartHidden, false, nil)
 		})
 		if canRegisterOrpheus {
-			k.row("接管网易云音乐网页链接", "为当前用户替换 orpheus:// 协议打开方式，从网页点击「客户端打开」时跳转到 Cloudy；关闭后恢复原有客户端", func() {
+			k.row("接管网易云音乐网页链接", "从网页点击「客户端打开」时用 Cloudy 打开 orpheus:// 链接。若 Windows 要求选择默认应用，请在系统设置中选择 Cloudy；关闭时撤销 Cloudy 的注册", func() {
 				settingSwitch(a.orpheusHandled, func() {
 					a.setOrpheusHandled(!a.orpheusHandled())
 				}).Label("接管网易云音乐网页链接")

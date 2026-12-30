@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/url"
 	"runtime"
 	"sync/atomic"
@@ -171,7 +172,7 @@ func TestParseOrpheusLink(t *testing.T) {
 }
 
 // Cold-start orpheus:// links wait until signedIn finishes so startup resets do
-// not discard them; song, playlist, artist, user, and search targets route cleanly.
+// not discard them; song, playlist, artist, user, and podcast targets route cleanly.
 func TestOpenOrpheusLinkDispatchAndColdStart(t *testing.T) {
 	oldDetails := trackDetails
 	t.Cleanup(func() { trackDetails = oldDetails })
@@ -222,7 +223,7 @@ func TestOpenOrpheusLinkDispatchAndColdStart(t *testing.T) {
 		t.Fatal("playlist play link did not register pending play request")
 	}
 
-	// User, podcast, and search links navigate to their pages.
+	// User and podcast links navigate to their pages.
 	a.openOrpheusLink("orpheus://nm/user/home?id=42")
 	if a.route != (route{page: pageUser, ref: neteaseRef(42)}) {
 		t.Fatalf("user route = %+v, want user 42", a.route)
@@ -231,16 +232,198 @@ func TestOpenOrpheusLinkDispatchAndColdStart(t *testing.T) {
 	if a.route != (route{page: pagePodcast, ref: neteaseRef(99)}) {
 		t.Fatalf("podcast route = %+v, want podcast 99", a.route)
 	}
-	a.openOrpheusLink("orpheus://search?keyword=hello")
-	if a.route.page != pageSearch || a.route.query != "hello" {
-		t.Fatalf("search route = %+v, want search hello", a.route)
-	}
 
 	// Unsupported and program links report a toast instead of crashing.
 	a.toast = ""
 	a.openOrpheusLink("orpheus://program/12345")
 	if a.toast == "" {
 		t.Fatal("expected toast for unsupported program link")
+	}
+}
+
+// A search link used to ask the main source for an empty kind and leave
+// the page blank even when the source returned songs.
+func TestOrpheusSearchShowsNetEaseSongs(t *testing.T) {
+	old := searchResults
+	t.Cleanup(func() { searchResults = old })
+	asked := make(chan route, 1)
+	song := fixtureTrack(34, music.Track{Name: "Search result"})
+	searchResults = func(r route, _, _ int) (music.SearchResult, error) {
+		asked <- r
+		return music.SearchResult{Tracks: []music.Track{song}}, nil
+	}
+	a := newTestApp()
+	a.pluginsBooted = true
+	pump := newMainPump(a)
+	a.openOrpheusLink("orpheus://search?keyword=hello")
+	want := route{page: pageSearch, query: "hello", kind: music.SearchTracks, ref: music.Ref{Source: music.NetEase}}
+	if got := wait(t, asked, "search"); got != want {
+		t.Fatalf("searched %+v, want %+v", got, want)
+	}
+	pump.waitUntil(t, func() bool { return a.searches[want].page.loaded })
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	settle(tt)
+	if len(a.shownTracks) != 1 || a.shownTracks[0].Ref() != song.Ref() {
+		t.Fatalf("search page shows %+v, want %v", a.shownTracks, song.Ref())
+	}
+}
+
+// A startup link must outlive automatic restoration, but neither it nor
+// restoration may replace a song the listener chose while login was pending.
+func TestOrpheusColdPlayChoice(t *testing.T) {
+	isolateSessionPath(t)
+	isolateResumePath(t)
+	previous := newTestApp()
+	previous.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "Previous", Duration: 180000})})
+	previous.saveSession()
+
+	old := trackDetails
+	t.Cleanup(func() { trackDetails = old })
+	trackDetails = func(source string, ids []string) ([]music.Track, error) {
+		return []music.Track{{Source: source, ID: ids[0], Name: "Linked"}}, nil
+	}
+	a := newTestApp()
+	pump := newMainPump(a)
+	a.openOrpheusLink("orpheus://song/2")
+	a.signedIn(nil)
+	if cur := a.pl.Current(); cur == nil || cur.ID != "1" {
+		t.Fatalf("session did not restore before link lookup finished: %+v", cur)
+	}
+	pump.waitUntil(t, func() bool { return a.pl.Current().ID == "2" })
+
+	b := newTestApp()
+	b.openOrpheusLink("orpheus://song/2?cmd=play")
+	b.pl.PlayQueue([]music.Track{fixtureTrack(3, music.Track{Name: "Chosen"})}, 0)
+	b.settingsView.open = true
+	b.signedIn(nil)
+	if cur := b.pl.Current(); cur == nil || cur.ID != "3" || !b.settingsView.open {
+		t.Fatalf("startup interrupted the newer choice: current=%+v settings=%v", cur, b.settingsView.open)
+	}
+
+	c := newTestApp()
+	c.openOrpheusLink("orpheus://playlist/4?cmd=play")
+	c.requestRadio("newer")
+	c.signedIn(nil)
+	if c.route.page == pagePlaylist || c.wantsPlaylist(neteaseRef(4)) {
+		t.Fatal("the older link superseded a later radio request")
+	}
+}
+
+// Download lookups used to cancel each other and playback; only a login
+// change should discard one, while the download queue handles duplicates.
+func TestOrpheusIndependentDownloads(t *testing.T) {
+	old := trackDetails
+	t.Cleanup(func() { trackDetails = old })
+	trackDetails = func(source string, ids []string) ([]music.Track, error) {
+		return []music.Track{{Source: source, ID: ids[0], Name: "Song " + ids[0]}}, nil
+	}
+	a := newTestApp()
+	a.dl.loaded = true
+	q := &a.dl.queue
+	q.running = &music.Track{Source: music.NetEase, ID: "100"}
+	posted := make(chan func(), 6)
+	a.testMain = func(fn func()) { posted <- fn }
+
+	a.openOrpheusLink("orpheus://song/1?cmd=download")
+	a.openOrpheusLink("orpheus://song/2?cmd=download")
+	a.pluginsBooted = true
+	a.consumeOrpheusLink()
+	a.openOrpheusLink("orpheus://song/3")
+	a.openOrpheusLink("orpheus://song/4?cmd=download")
+	a.openOrpheusLink("orpheus://song/2?cmd=download")
+	for range 5 {
+		wait(t, posted, "song lookup")()
+	}
+	if cur := a.pl.Current(); cur == nil || cur.ID != "3" {
+		t.Fatalf("download interrupted playback: %+v", cur)
+	}
+	if len(q.waiting) != 3 || !q.pending(neteaseRef(1).Key()) || !q.pending(neteaseRef(2).Key()) || !q.pending(neteaseRef(4).Key()) {
+		t.Fatalf("queued %+v, want songs 1, 2 and 4 once each", q.waiting)
+	}
+	a.openOrpheusLink("orpheus://song/5?cmd=download")
+	a.nextLogin()
+	wait(t, posted, "stale download")()
+	if q.pending(neteaseRef(5).Key()) {
+		t.Fatal("download crossed a login change")
+	}
+}
+
+// The album page and its play link used to fetch separate copies, so a
+// successful page load could leave playback silently waiting on a failure.
+func TestOrpheusAlbumSharesPageLoad(t *testing.T) {
+	old := albumDetail
+	t.Cleanup(func() { albumDetail = old })
+	var calls atomic.Int32
+	albumDetail = func(ref music.Ref) (*music.AlbumPage, error) {
+		calls.Add(1)
+		return &music.AlbumPage{Album: music.Album{ID: ref.ID}, Tracks: []music.Track{
+			fixtureTrack(1, music.Track{Unavailable: true}),
+			fixtureTrack(2, music.Track{Name: "Playable"}),
+		}}, nil
+	}
+	a := newTestApp()
+	a.pluginsBooted = true
+	pump := newMainPump(a)
+	const link = "orpheus://album/42?cmd=play"
+	a.openOrpheusLink(link)
+	a.openOrpheusLink(link)
+	d := a.albums[neteaseRef(42)]
+	pump.waitUntil(t, func() bool { return !d.loading && !d.counting })
+	if cur := a.pl.Current(); d.album == nil || cur == nil || cur.ID != "2" || len(a.pl.Queue()) != 2 {
+		t.Fatalf("loaded album=%+v, playback=%+v", d.album, cur)
+	}
+	a.pl.Clear()
+	a.openOrpheusLink(link)
+	if cur := a.pl.Current(); cur == nil || cur.ID != "2" || calls.Load() != 1 {
+		t.Fatalf("cached playback=%+v after %d detail loads, want song 2 after one", cur, calls.Load())
+	}
+}
+
+// Late albums may neither start playing nor report a failure over a new
+// choice, while a current failure or empty album needs visible feedback.
+func TestOrpheusAlbumPlaybackGuards(t *testing.T) {
+	old := albumDetail
+	t.Cleanup(func() { albumDetail = old })
+	for _, tc := range []struct {
+		name        string
+		later       func(*app)
+		fail, empty bool
+	}{
+		{name: "new song", later: func(a *app) {
+			a.pl.PlayQueue([]music.Track{fixtureTrack(7, music.Track{Name: "Chosen"})}, 0)
+		}},
+		{name: "new login", later: (*app).nextLogin},
+		{name: "superseded failure", fail: true, later: func(a *app) { a.requestRadio("newer") }},
+		{name: "failed load", fail: true},
+		{name: "empty album", empty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			albumDetail = func(ref music.Ref) (*music.AlbumPage, error) {
+				if tc.fail {
+					return nil, errors.New("offline")
+				}
+				al := &music.AlbumPage{Album: music.Album{ID: ref.ID}}
+				if !tc.empty {
+					al.Tracks = []music.Track{fixtureTrack(1, music.Track{Name: "Album song"})}
+				}
+				return al, nil
+			}
+			a := newTestApp()
+			a.pluginsBooted = true
+			pump := newMainPump(a)
+			a.openOrpheusLink("orpheus://album/42?cmd=play")
+			d := a.albums[neteaseRef(42)]
+			if tc.later != nil {
+				tc.later(a)
+			}
+			current := a.pl.Current()
+			a.toast = ""
+			pump.waitUntil(t, func() bool { return !d.loading && !d.counting })
+			if a.pl.Current() != current || (a.toast != "") != (tc.later == nil) {
+				t.Fatalf("current=%+v, toast=%q", a.pl.Current(), a.toast)
+			}
+		})
 	}
 }
 

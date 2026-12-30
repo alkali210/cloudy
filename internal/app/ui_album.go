@@ -20,6 +20,7 @@ type albumData struct {
 	album   *music.AlbumPage
 	loading bool
 	err     string
+	play    *playRequest // play once this page loads
 	// counts are how many saved it and the like; countsRev counts the
 	// listener saving it or not since, for numbers from before to go.
 	counts    music.Counts
@@ -27,27 +28,59 @@ type albumData struct {
 	countsRev int
 }
 
-func (a *app) loadAlbum(ref music.Ref) {
+func (a *app) loadAlbum(ref music.Ref) *albumData {
 	d := a.albums[ref]
 	if d == nil {
 		d = &albumData{}
 		a.albums[ref] = d
 	}
 	if d.album != nil || d.loading {
-		return
+		return d
 	}
 	d.loading, d.err = true, ""
+	detail := albumDetail
 	go func() {
-		al, err := albumDetail(ref)
+		al, err := detail(ref)
 		a.post(func() {
 			d.loading = false
-			if err != nil {
+			if err != nil || al == nil {
 				d.err = "专辑加载失败"
-				return
+			} else {
+				d.album = al
 			}
-			d.album = al
+			if req := d.play; req != nil {
+				d.play = nil
+				if a.acceptPlay(*req) {
+					a.playLoadedAlbum(d)
+				}
+			}
 		})
 	}()
+	return d
+}
+
+// requestAlbumPlay uses the page's songs, waiting for its load if needed.
+func (a *app) requestAlbumPlay(ref music.Ref) {
+	d := a.loadAlbum(ref)
+	req := a.requestPlay()
+	if d.loading {
+		d.play = &req
+		return
+	}
+	a.playLoadedAlbum(d)
+}
+
+func (a *app) playLoadedAlbum(d *albumData) {
+	if d.err != "" {
+		a.toast = d.err + "，请稍后重试"
+		return
+	}
+	tracks := d.album.Tracks
+	if len(tracks) == 0 || tracks[firstPlayable(tracks)].Unavailable {
+		a.toast = "此专辑暂无可播放的歌曲"
+		return
+	}
+	a.playList(tracks, false)
 }
 
 func (a *app) albumPage() {

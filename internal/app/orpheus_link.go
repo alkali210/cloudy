@@ -73,23 +73,30 @@ func (a *app) setOrpheusHandled(on bool) {
 		a.redraw()
 		return
 	}
+	change := orpheusUnregister
 	if on {
-		if err := orpheusRegister(); err != nil {
-			a.toast = "设置打开方式失败：" + err.Error()
-			a.redraw()
-			return
-		}
-		a.toast = "已将网易云音乐网页链接（orpheus://）的打开方式设为 Cloudy"
-	} else {
-		if err := orpheusUnregister(); err != nil {
-			a.toast = "恢复打开方式失败：" + err.Error()
-			a.redraw()
-			return
-		}
-		a.toast = "已恢复原有的网易云音乐链接打开方式"
+		change = orpheusRegister
 	}
+	err := change()
 	state := orpheusIsRegistered()
 	a.orpheusKnown = &state
+	switch {
+	case err != nil:
+		a.say("orpheus", "更改打开方式失败："+err.Error())
+	case state != on:
+		msg := "请在 Windows 默认应用中为 orpheus 选择 Cloudy"
+		if !on {
+			msg = "请在 Windows 默认应用中为 orpheus 选择其他客户端"
+		}
+		a.say("orpheus", msg)
+		if err := openURL("ms-settings:defaultapps?registeredAppUser=Cloudy.Orpheus"); err != nil {
+			a.say("orpheus", msg+"（设置未能自动打开）")
+		}
+	case on:
+		a.say("orpheus", "已将网易云音乐网页链接的打开方式设为 Cloudy")
+	default:
+		a.say("orpheus", "已撤销 Cloudy 对网易云音乐网页链接的接管")
+	}
 	a.redraw()
 }
 
@@ -367,6 +374,18 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// Startup restores the previous queue and changes the login before links
+// run. Only a later choice or playback request supersedes a play link.
+type pendingOrpheus struct {
+	target      orpheusTarget
+	gen, choice int
+}
+
+func (t orpheusTarget) plays() bool {
+	return t.kind == orpheusSong && t.cmd != "download" ||
+		(t.kind == orpheusPlaylist || t.kind == orpheusAlbum) && t.cmd == "play"
+}
+
 // openOrpheusLink parses raw as an orpheus:// URL and executes it once
 // Cloudy's sources are ready (or buffers it during cold startup).
 func (a *app) openOrpheusLink(raw string) bool {
@@ -375,8 +394,17 @@ func (a *app) openOrpheusLink(raw string) bool {
 		return false
 	}
 	if !a.pluginsBooted {
-		t := target
-		a.pendingOrpheus = &t
+		if target.kind == orpheusSong && target.cmd == "download" {
+			a.orpheusDownloads = append(a.orpheusDownloads, target.id)
+			return true
+		}
+		p := &pendingOrpheus{target: target}
+		// The OS may deliver a URL before the player is created.
+		if target.plays() && a.pl != nil {
+			req := a.requestPlay()
+			p.gen, p.choice = req.gen, req.choice
+		}
+		a.pendingOrpheus = p
 		return true
 	}
 	a.applyOrpheusTarget(target)
@@ -386,12 +414,16 @@ func (a *app) openOrpheusLink(raw string) bool {
 // consumeOrpheusLink runs any orpheus:// link received before plugins finished
 // starting on a cold launch.
 func (a *app) consumeOrpheusLink() {
-	if a.pendingOrpheus == nil {
+	for _, id := range a.orpheusDownloads {
+		a.applyOrpheusTarget(orpheusTarget{kind: orpheusSong, id: id, cmd: "download"})
+	}
+	a.orpheusDownloads = nil
+	p := a.pendingOrpheus
+	a.pendingOrpheus = nil
+	if p == nil || p.target.plays() && (p.gen != a.playGen || p.choice != a.pl.Choice()) {
 		return
 	}
-	t := *a.pendingOrpheus
-	a.pendingOrpheus = nil
-	a.applyOrpheusTarget(t)
+	a.applyOrpheusTarget(p.target)
 }
 
 func (a *app) applyOrpheusTarget(t orpheusTarget) {
@@ -411,16 +443,11 @@ func (a *app) applyOrpheusTarget(t orpheusTarget) {
 		a.redraw()
 		return
 	case orpheusTogether:
-		if a.profile == nil {
-			a.toast = "请先登录网易云音乐账号后再加入一起听"
-			a.redraw()
-			return
-		}
-		a.togetherJoin(t.rawURL)
+		a.offerOrpheusInvite(t.rawURL)
 		a.redraw()
 		return
 	case orpheusSearch:
-		a.searchFor(route{page: pageSearch, query: t.query})
+		a.searchFor(route{page: pageSearch, ref: music.Ref{Source: music.NetEase}, query: t.query, kind: music.SearchTracks})
 		a.redraw()
 		return
 	}
@@ -435,7 +462,7 @@ func (a *app) applyOrpheusTarget(t orpheusTarget) {
 	case orpheusAlbum:
 		a.openPage(route{page: pageAlbum, ref: ref})
 		if t.cmd == "play" {
-			a.playOrpheusAlbum(ref)
+			a.requestAlbumPlay(ref)
 		}
 	case orpheusArtist:
 		a.openPage(route{page: pageArtist, ref: ref})
@@ -450,15 +477,14 @@ func (a *app) applyOrpheusTarget(t orpheusTarget) {
 }
 
 func (a *app) openOrpheusSong(ref music.Ref, cmd string) {
-	a.orpheusGen++
-	gen := a.orpheusGen
-	accGen := a.accountGen
+	details := trackDetails
 	if cmd == "download" {
+		accGen := a.accountGen
 		a.toast = "正在获取歌曲信息…"
 		go func() {
-			tracks, err := trackDetails(ref.Source, []string{ref.ID})
+			tracks, err := details(ref.Source, []string{ref.ID})
 			a.post(func() {
-				if gen != a.orpheusGen || accGen != a.accountGen {
+				if accGen != a.accountGen {
 					return
 				}
 				tr, ok := findTrackByRef(tracks, ref)
@@ -474,9 +500,9 @@ func (a *app) openOrpheusSong(ref music.Ref, cmd string) {
 
 	playReq := a.requestPlay()
 	go func() {
-		tracks, err := trackDetails(ref.Source, []string{ref.ID})
+		tracks, err := details(ref.Source, []string{ref.ID})
 		a.post(func() {
-			if gen != a.orpheusGen || accGen != a.accountGen || !a.acceptPlay(playReq) {
+			if !a.acceptPlay(playReq) {
 				return
 			}
 			tr, ok := findTrackByRef(tracks, ref)
@@ -489,29 +515,6 @@ func (a *app) openOrpheusSong(ref music.Ref, cmd string) {
 				return
 			}
 			a.playList([]music.Track{tr}, false)
-		})
-	}()
-}
-
-func (a *app) playOrpheusAlbum(ref music.Ref) {
-	if d := a.albums[ref]; d != nil && d.album != nil && len(d.album.Tracks) > 0 {
-		a.playList(d.album.Tracks, false)
-		return
-	}
-	a.orpheusGen++
-	gen := a.orpheusGen
-	accGen := a.accountGen
-	playReq := a.requestPlay()
-	go func() {
-		al, err := albumDetail(ref)
-		a.post(func() {
-			if gen != a.orpheusGen || accGen != a.accountGen || !a.acceptPlay(playReq) {
-				return
-			}
-			if err != nil || al == nil || len(al.Tracks) == 0 {
-				return
-			}
-			a.playList(al.Tracks, false)
 		})
 	}()
 }

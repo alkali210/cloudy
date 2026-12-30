@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"runtime"
 	"runtime/debug"
 	"sync/atomic"
@@ -261,23 +262,23 @@ type app struct {
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
 	// sweepPosFixed is where the music is, for lyricNow, in tests without a player.
-	sweepPosFixed  time.Duration
-	queueAt        int            // the row of the queue pane last scrolled to, -1 while it is hidden
-	meter          *perfMeter     // 性能面板 (perf_meter.go); use perfOf
-	more           moreState      // what 1.2.13's additions keep (more_state.go)
-	loginKnown     *bool          // whether the app starts at login, once asked
-	orpheusKnown   *bool          // whether HKCU\Software\Classes\orpheus points to Cloudy, once asked
-	pluginsBooted  bool           // plugins and initial account boot have settled
-	pendingOrpheus *orpheusTarget // cold-start orpheus:// link waiting for startup to settle
-	orpheusGen     int            // invalidates superseded async orpheus:// lookups
-	sideDragging   bool           // the sidebar's edge is being dragged
-	shownTracks    []music.Track  // the songs the page lists now, for choosing among them
-	recent         recentState    // the songs played on this computer
-	cloud          cloudState     // the listener's music cloud drive
-	up             uploadState    // the songs going up to the cloud drive
-	outputList     outputList     // the audio outputs, as last listed
-	comments       commentState
-	tabCount       int // how many comments the last song with a count had
+	sweepPosFixed    time.Duration
+	queueAt          int             // the row of the queue pane last scrolled to, -1 while it is hidden
+	meter            *perfMeter      // 性能面板 (perf_meter.go); use perfOf
+	more             moreState       // what 1.2.13's additions keep (more_state.go)
+	loginKnown       *bool           // whether the app starts at login, once asked
+	orpheusKnown     *bool           // whether HKCU\Software\Classes\orpheus points to Cloudy, once asked
+	pluginsBooted    bool            // plugins and initial account boot have settled
+	pendingOrpheus   *pendingOrpheus // last page or playback link received during startup
+	orpheusDownloads []string        // song IDs awaiting startup, independent of playback
+	sideDragging     bool            // the sidebar's edge is being dragged
+	shownTracks      []music.Track   // the songs the page lists now, for choosing among them
+	recent           recentState     // the songs played on this computer
+	cloud            cloudState      // the listener's music cloud drive
+	up               uploadState     // the songs going up to the cloud drive
+	outputList       outputList      // the audio outputs, as last listed
+	comments         commentState
+	tabCount         int // how many comments the last song with a count had
 
 	fmMode        int // the FM mode chosen, in fmModes
 	fmCoversState fmCoverStack
@@ -498,6 +499,11 @@ func Run() error {
 	if err := prepareIsolatedProfile(); err != nil {
 		return err
 	}
+	// The uninstaller runs this copy after closing the window. Don't take
+	// the single-instance lock or start playback, plugins or automation.
+	if canRegisterOrpheus && len(os.Args) == 2 && os.Args[1] == "--unregister-orpheus" {
+		return unregisterOrpheus()
+	}
 	// Less than half as much garbage as Go lets pile up by itself: the views
 	// stay as they were built, a heap about twice what it was as they were
 	// built anew, and twice as much garbage with it.
@@ -685,6 +691,11 @@ func Run() error {
 		})
 		// Shown or switched to the morning after, it shows the new day's.
 		a.win.OnFocus(func() {
+			if a.settingsView.open && a.orpheusKnown != nil {
+				// The user may be returning from Windows Default Apps.
+				a.orpheusKnown = nil
+				a.redraw()
+			}
 			a.readMaterial()
 			a.freshenPersonal()
 			a.syncListening(false)
