@@ -251,7 +251,7 @@ func (a *app) startPlugins() {
 
 	m.busy = true
 	for _, arg := range os.Args[1:] {
-		a.pluginLink(arg)
+		a.openExternalLink(arg)
 	}
 
 	plugin.SetAppVersion(appVersion())

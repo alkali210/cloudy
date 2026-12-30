@@ -300,6 +300,13 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 		k.sub("隐藏到托盘", "开机自动打开时不弹出窗口，从托盘图标打开", a.openAtLogin, func() {
 			k.toggle("start-hidden", "开机启动时隐藏到托盘", &s.StartHidden, false, nil)
 		})
+		if canRegisterOrpheus {
+			k.row("接管网易云音乐网页链接", "为当前用户替换 orpheus:// 协议打开方式，从网页点击「客户端打开」时跳转到 Cloudy；关闭后恢复原有客户端", func() {
+				settingSwitch(a.orpheusHandled, func() {
+					a.setOrpheusHandled(!a.orpheusHandled())
+				}).Label("接管网易云音乐网页链接")
+			})
+		}
 	})
 	if runtime.GOOS == "windows" {
 		k.group("显示", func() {

@@ -72,6 +72,7 @@ var dangerColor = style.Hex("#e5484d")
 // the app to show through: a window of its own would have nothing under it.
 func (a *app) openSettings() {
 	a.closePrivateMessages()
+	a.orpheusKnown = nil
 	a.measureCache()
 	a.measureOtherCache()
 	a.dl.pathDraft = a.downloadFolder()

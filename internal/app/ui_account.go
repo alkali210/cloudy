@@ -124,11 +124,12 @@ func (a *app) signedIn(prof *music.Account) {
 	a.searches = map[route]*searchData{}
 	a.load(a.route)
 	a.loadHome()
-	if prof == nil {
-		return
+	if prof != nil {
+		a.refreshLibrary(time.Now())
+		a.loadMyAlbums()
 	}
-	a.refreshLibrary(time.Now())
-	a.loadMyAlbums()
+	a.pluginsBooted = true
+	a.consumeOrpheusLink()
 }
 
 func (a *app) openLogin() {

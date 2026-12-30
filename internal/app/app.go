@@ -261,19 +261,23 @@ type app struct {
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
 	// sweepPosFixed is where the music is, for lyricNow, in tests without a player.
-	sweepPosFixed time.Duration
-	queueAt       int           // the row of the queue pane last scrolled to, -1 while it is hidden
-	meter         *perfMeter    // 性能面板 (perf_meter.go); use perfOf
-	more          moreState     // what 1.2.13's additions keep (more_state.go)
-	loginKnown    *bool         // whether the app starts at login, once asked
-	sideDragging  bool          // the sidebar's edge is being dragged
-	shownTracks   []music.Track // the songs the page lists now, for choosing among them
-	recent        recentState   // the songs played on this computer
-	cloud         cloudState    // the listener's music cloud drive
-	up            uploadState   // the songs going up to the cloud drive
-	outputList    outputList    // the audio outputs, as last listed
-	comments      commentState
-	tabCount      int // how many comments the last song with a count had
+	sweepPosFixed  time.Duration
+	queueAt        int            // the row of the queue pane last scrolled to, -1 while it is hidden
+	meter          *perfMeter     // 性能面板 (perf_meter.go); use perfOf
+	more           moreState      // what 1.2.13's additions keep (more_state.go)
+	loginKnown     *bool          // whether the app starts at login, once asked
+	orpheusKnown   *bool          // whether HKCU\Software\Classes\orpheus points to Cloudy, once asked
+	pluginsBooted  bool           // plugins and initial account boot have settled
+	pendingOrpheus *orpheusTarget // cold-start orpheus:// link waiting for startup to settle
+	orpheusGen     int            // invalidates superseded async orpheus:// lookups
+	sideDragging   bool           // the sidebar's edge is being dragged
+	shownTracks    []music.Track  // the songs the page lists now, for choosing among them
+	recent         recentState    // the songs played on this computer
+	cloud          cloudState     // the listener's music cloud drive
+	up             uploadState    // the songs going up to the cloud drive
+	outputList     outputList     // the audio outputs, as last listed
+	comments       commentState
+	tabCount       int // how many comments the last song with a count had
 
 	fmMode        int // the FM mode chosen, in fmModes
 	fmCoversState fmCoverStack
@@ -528,11 +532,11 @@ func Run() error {
 			a.showMain()
 		}
 		for _, arg := range args {
-			a.pluginLink(arg)
+			a.openExternalLink(arg)
 		}
 	})
 	a.listenForOpenedFiles()
-	mygo.App.OnOpenURL(a.pluginLink)
+	mygo.App.OnOpenURL(a.openExternalLink)
 	if !isolatedProfile {
 		moveOldData()
 		copyFormerData()
