@@ -505,18 +505,21 @@ func (a *app) playList(tracks []music.Track, shuffled bool) {
 	if a.togetherMultiBlockListPlay() {
 		return
 	}
+	a.playListMode(tracks, shuffled)
+	a.maybeAttachPlaylistQueue(tracks)
+}
+
+func (a *app) playListMode(tracks []music.Track, shuffled bool) {
 	if shuffled {
 		// Shuffled, from any song that plays: not always the first.
 		a.pl.SetMode(player.ModeShuffle)
 		a.pl.PlayQueue(tracks, randomPlayable(tracks))
-		a.maybeAttachPlaylistQueue(tracks)
 		return
 	}
 	if a.pl.Shuffle() {
 		a.pl.ToggleShuffle()
 	}
 	a.pl.PlayQueue(tracks, firstPlayable(tracks))
-	a.maybeAttachPlaylistQueue(tracks)
 }
 
 // randomPlayable returns where a song that plays is in tracks, picked at
@@ -765,7 +768,7 @@ func (a *app) playlistTop() {
 					ui.Text(now(func() string { return pl().Name })).Style(s.FontSize(13.5), s.FontWeight(700), s.SingleLine(true), s.MaxWidth(320))
 				}).OnClick(func() { a.trackList.ScrollTo(0, s.Start) })
 				iconButton(iconPlay, 13, pal.onAccent, "播放").Style(square(28), s.Background(pal.accent), s.Hover(s.Background(pal.accent)), s.AlignSelf(s.Center)).
-					OnClick(func() { a.playList(pl().Tracks, false) })
+					OnClick(func() { a.requestPlaylistPlay(ref, new(false)) })
 			})
 		})
 	})

@@ -26,8 +26,29 @@ func (a *app) acceptPlay(req playRequest) bool {
 
 // playlistPlay is a playlist to play once it has loaded.
 type playlistPlay struct {
-	ref music.Ref
-	req playRequest
+	ref     music.Ref
+	req     playRequest
+	shuffle *bool // nil keeps the current mode, as on a playlist card
+}
+
+// A playlist card keeps the player's mode. The page has separate play and
+// shuffle buttons. Only a streaming load can extend a partial queue later.
+func (a *app) requestPlaylistPlay(ref music.Ref, shuffle *bool) {
+	a.playlistPlay = &playlistPlay{ref: ref, req: a.requestPlay(), shuffle: shuffle}
+	if a.loadingPl[ref] {
+		return
+	}
+	if load := a.plLoads[ref]; load != nil {
+		if !load.refresh {
+			a.playWanted(ref)
+		}
+		return
+	}
+	if a.playlists[ref] != nil && !a.playlistHydrating(ref) {
+		a.playWanted(ref)
+		return
+	}
+	a.askPlaylist(ref)
 }
 
 // wantsPlaylist reports whether playlist ref is to play once it has loaded.
@@ -53,13 +74,21 @@ func (a *app) playWanted(ref music.Ref) {
 		}
 		return
 	}
-	req := a.playlistPlay.req
+	want := a.playlistPlay
 	a.playlistPlay = nil
-	if a.acceptPlay(req) {
+	if a.acceptPlay(want.req) {
+		if a.plIncomplete[ref] && a.plLoads[ref] == nil {
+			a.toast = "歌单未加载完整，请重试"
+			return
+		}
 		if a.togetherMultiBlockListPlay() {
 			return
 		}
-		a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
+		if want.shuffle != nil {
+			a.playListMode(pl.Tracks, *want.shuffle)
+		} else {
+			a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
+		}
 		a.attachPlaylistQueue(ref)
 	}
 }

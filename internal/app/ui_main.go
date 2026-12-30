@@ -1130,11 +1130,8 @@ func dailyRenewed(loaded, now time.Time) bool {
 // loadPlaylist loads playlist ref, and plays it once it has if thenPlay.
 func (a *app) loadPlaylist(ref music.Ref, thenPlay bool) {
 	if thenPlay {
-		a.playlistPlay = &playlistPlay{ref, a.requestPlay()}
-		if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 && !a.plIncomplete[ref] {
-			a.playWanted(ref)
-			return
-		}
+		a.requestPlaylistPlay(ref, nil)
+		return
 	}
 	a.askPlaylist(ref)
 }
@@ -1148,7 +1145,7 @@ func (a *app) askPlaylist(ref music.Ref) {
 	if a.isLikedPlaylist(ref) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(ref) {
 		return
 	}
-	if a.playlists[ref] != nil && !a.plIncomplete[ref] && time.Since(a.playlistAt[ref]) < personalRefreshGap {
+	if a.playlists[ref] != nil && !a.playlistHydrating(ref) && time.Since(a.playlistAt[ref]) < personalRefreshGap {
 		return
 	}
 	if a.loadingPl[ref] || a.plLoads[ref] != nil {

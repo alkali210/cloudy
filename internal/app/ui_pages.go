@@ -458,9 +458,9 @@ func (a *app) playlistButtons(ref music.Ref, pl func() *music.Playlist) {
 				}
 			})
 		}, func() {
-			pillButton(iconPlay, "播放", pal.accent, pal.onAccent).OnClick(func() { a.playList(pl().Tracks, false) })
+			pillButton(iconPlay, "播放", pal.accent, pal.onAccent).OnClick(func() { a.requestPlaylistPlay(ref, new(false)) })
 		})
-		a.wordPill(iconShuffle, just("随机播放"), words).OnClick(func() { a.playList(pl().Tracks, true) })
+		a.wordPill(iconShuffle, just("随机播放"), words).OnClick(func() { a.requestPlaylistPlay(ref, new(true)) })
 		when(func() bool { return a.savable(ref, pl()) }, func() {
 			a.savePill(func() bool { return a.isSaved(ref, pl()) }, func() int { return pl().SavedCount }, fit).OnClick(func() { a.toggleSaved(ref, *pl()) })
 		})

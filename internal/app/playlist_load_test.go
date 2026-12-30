@@ -549,7 +549,11 @@ func TestProgressivePlaylistIncompleteReopenStreamsAndDiffMarksFailure(t *testin
 	pump := newMainPump(a)
 
 	a.askPlaylist(ref)
+	a.loadPlaylist(ref, true)
 	pump.waitUntil(t, func() bool { return !a.loadingPl[ref] && a.plLoads[ref] == nil })
+	if a.pl.Current() != nil || a.wantsPlaylist(ref) {
+		t.Fatal("failed refresh played a partial list or left a pending request")
+	}
 	if !a.plIncomplete[ref] || !a.playlistAt[ref].IsZero() {
 		t.Fatalf("expected failed diff to set plIncomplete and clear playlistAt: incomplete=%v at=%v", a.plIncomplete[ref], a.playlistAt[ref])
 	}
@@ -817,14 +821,86 @@ func TestProgressivePlaylistRetryFailedChunkDoesNotDuplicateQueue(t *testing.T) 
 	if !a.plIncomplete[ref] {
 		t.Fatal("expected playlist marked incomplete after middle batch failure")
 	}
-	queueBeforeRetry := len(a.pl.Queue())
+	if n := len(a.pl.Queue()); n != 500 {
+		t.Fatalf("before retry: %d tracks, want 500", n)
+	}
+	current, choice := a.pl.Current(), a.pl.Choice()
 
-	// Retry: page reaches full 900 tracks, old queue must not gain duplicates.
+	// Another failed attempt must not append the tail a second time.
+	a.askPlaylist(ref)
+	pump.waitUntil(t, func() bool { return !a.loadingPl[ref] && a.plLoads[ref] == nil })
+	if !a.plIncomplete[ref] || len(a.pl.Queue()) != 500 {
+		t.Fatalf("another failed retry left %d queued tracks", len(a.pl.Queue()))
+	}
+
+	// The successful retry should repair the queue exactly once.
 	failMid.Store(false)
 	a.askPlaylist(ref)
 	pump.waitUntil(t, func() bool { return !a.playlistHydrating(ref) && len(a.playlists[ref].Tracks) == total })
-	if got := len(a.pl.Queue()); got != queueBeforeRetry {
-		t.Fatalf("retry mutated old load's queue: len=%d, want %d", got, queueBeforeRetry)
+	q := a.pl.Queue()
+	if len(q) != total {
+		t.Fatalf("retry left %d queued tracks, want %d", len(q), total)
+	}
+	for i, id := range ids {
+		if q[i].ID != id {
+			t.Fatalf("retry position %d: got %s, want %s", i, q[i].ID, id)
+		}
+	}
+	if a.pl.Current() != current || a.pl.Choice() != choice {
+		t.Fatal("retry restarted playback")
+	}
+}
+
+// Shuffle clicked during a refresh must use the new playlist, including its new songs.
+func TestProgressivePlaylistPagePlayWaitsForHead(t *testing.T) {
+	a := editTestApp()
+	ref := a.route.ref
+	a.loadingPl[ref] = true
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	settle(tt)
+	tt.Click("随机播放")
+	if a.pl.Current() != nil || !a.wantsPlaylist(ref) {
+		t.Fatal("shuffle did not wait for the new playlist")
+	}
+	a.playlistAnswered(a.accountGen, ref, &music.Playlist{Tracks: makeTracks(12)}, nil)
+	if !a.pl.Shuffle() || len(a.pl.Queue()) != 12 || a.wantsPlaylist(ref) {
+		t.Fatalf("after refresh: shuffle=%v, queued=%d", a.pl.Shuffle(), len(a.pl.Queue()))
+	}
+}
+
+// Card play while a refresh is fetching newly added songs must wait for
+// the replacement list. Refreshes do not emit incremental queue appends.
+func TestProgressivePlaylistPlayDuringRefresh(t *testing.T) {
+	old := fetchPlaylistDetails
+	t.Cleanup(func() { fetchPlaylistDetails = old })
+	ref := neteaseRef(118)
+	a := newTestApp()
+	pump := newMainPump(a)
+	one := fixtureTrack(1, music.Track{Name: "one"})
+	a.playlists[ref] = &music.Playlist{Tracks: []music.Track{one}}
+	fetchPlaylistDetails = func(context.Context, string, []string) ([]music.Track, error) {
+		return []music.Track{fixtureTrack(2, music.Track{Name: "two"})}, nil
+	}
+	head := &music.Playlist{TrackIDs: []string{"1", "2"}}
+	a.hydrateRefreshDiff(playlistRequest{ref: ref}, head, map[string]music.Track{"1": one}, nil, []string{"2"})
+	a.loadPlaylist(ref, true)
+	pump.waitUntil(t, func() bool { return a.plLoads[ref] == nil })
+	if q := a.pl.Queue(); len(q) != 2 || q[1].ID != "2" {
+		t.Fatalf("queued %d tracks before refresh completed, want 2", len(q))
+	}
+}
+
+// When the source falls back to a full playlist, a successful response
+// must clear any earlier partial and unverified markers.
+func TestProgressivePlaylistFullFallbackClearsIncomplete(t *testing.T) {
+	a := newTestApp()
+	ref := neteaseRef(117)
+	a.plIncomplete = map[music.Ref]bool{ref: true}
+	a.plPrivPending = map[music.Ref]bool{ref: true}
+	a.finishMonolithicPlaylist(playlistRequest{ref: ref}, &music.Playlist{Tracks: makeTracks(3)}, nil)
+	if a.playlistHydrating(ref) {
+		t.Fatal("full reload still marked as partial")
 	}
 }
 

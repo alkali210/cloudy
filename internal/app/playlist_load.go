@@ -90,6 +90,7 @@ type playlistLoad struct {
 	finished         bool
 	finishTotal      int
 	finishIncomplete bool
+	refresh          bool // a full replacement, not a stream of appends
 	cancel           context.CancelFunc
 }
 
@@ -98,6 +99,7 @@ type playlistLoad struct {
 type playlistQueue struct {
 	ref      music.Ref
 	load     *playlistLoad
+	retry    *music.Playlist // the partial list already queued before a failed load
 	choice   int
 	queueGen int
 	gen      int
@@ -121,6 +123,9 @@ func (a *app) invalidatePlaylist(ref music.Ref) {
 		a.plReqGen = map[music.Ref]int{}
 	}
 	a.plReqGen[ref]++
+	if a.plQueue != nil && a.plQueue.ref == ref {
+		a.plQueue = nil
+	}
 	a.cancelPlaylistLoad(ref, false)
 	delete(a.playlists, ref)
 	delete(a.loadingPl, ref)
@@ -377,6 +382,10 @@ func (a *app) finishMonolithicPlaylist(req playlistRequest, pl *music.Playlist, 
 	if a.playlistEditStale(req) {
 		return
 	}
+	if err == nil {
+		delete(a.plIncomplete, req.ref)
+		delete(a.plPrivPending, req.ref)
+	}
 	a.playlistAnswered(req.gen, req.ref, pl, err)
 	a.flushDeferredLibrarySync()
 }
@@ -505,6 +514,14 @@ func (a *app) playlistHeadAnswered(req playlistRequest, head *music.Playlist, re
 		a.plLoads = map[music.Ref]*playlistLoad{}
 	}
 	a.plLoads[ref] = load
+	// Only an unchanged playlist can repair a queue from a failed attempt.
+	if q := a.plQueue; q != nil && q.ref == ref && q.retry != nil {
+		if wasIncomplete && slices.Equal(q.retry.TrackIDs, allIDs) {
+			q.load = load
+		} else {
+			a.plQueue = nil
+		}
+	}
 
 	// If playback was requested (e.g. card play button), start immediately from
 	// the first screen's tracks and let Phase 2 append the rest into the queue.
@@ -530,6 +547,7 @@ func (a *app) hydrateRefreshDiff(req playlistRequest, head *music.Playlist, reus
 	load := &playlistLoad{
 		playlistRequest: req,
 		total:           len(head.TrackIDs),
+		refresh:         true,
 		hadLiked:        a.liked != nil,
 		cancel:          cancel,
 	}
@@ -566,12 +584,7 @@ func (a *app) hydrateRefreshDiff(req playlistRequest, head *music.Playlist, reus
 				return
 			}
 			delete(a.plLoads, ref)
-			if req.order != a.orderRevs[ref] || a.orderEdits[ref] != nil {
-				a.flushDeferredLibrarySync()
-				return
-			}
-			if req.revision != a.likeRevision && a.isLikedPlaylist(ref) {
-				a.flushDeferredLibrarySync()
+			if a.playlistEditStale(req) {
 				return
 			}
 			head.Tracks = withPrivileges(tracks, a.privKnown)
@@ -911,15 +924,9 @@ func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, chunk p
 		pl.Tracks = tracks
 	}
 	if len(appended) > 0 {
-		if a.playlistQueueActive(load.ref) {
+		if a.playlistQueueActive(load.ref) && a.plQueue.retry == nil {
 			a.pl.AppendQueue(appended)
-			if a.resume.from == load.ref && a.resume.gen == a.pl.RadioGeneration() && a.resume.songs != nil {
-				for i := range appended {
-					if appended[i].ID != "" {
-						a.resume.songs[appended[i].Ref()] = true
-					}
-				}
-			}
+			a.rememberPlaylistTracks(load.ref, appended)
 		} else if a.wantsPlaylist(load.ref) {
 			// Deferred play request from an empty first screen starts now and
 			// binds to this load for subsequent chunks.
@@ -928,9 +935,34 @@ func (a *app) applyPlaylistChunk(load *playlistLoad, pl *music.Playlist, chunk p
 	}
 }
 
+func (a *app) rememberPlaylistTracks(ref music.Ref, tracks []music.Track) {
+	if a.resume.from == ref && a.resume.gen == a.pl.RadioGeneration() && a.resume.songs != nil {
+		for i := range tracks {
+			if tracks[i].ID != "" {
+				a.resume.songs[tracks[i].Ref()] = true
+			}
+		}
+	}
+}
+
 func (a *app) finishPlaylistLoad(load *playlistLoad, pl *music.Playlist, incomplete bool) {
 	if a.accountGen != load.gen || load.plGen != a.plReqGen[load.ref] || a.plLoads[load.ref] != load {
 		return
+	}
+	if a.playlists[load.ref] == pl && a.playlistQueueActive(load.ref) {
+		q := a.plQueue
+		if incomplete {
+			// The queue can contain songs on both sides of the gap. Keep the
+			// first snapshot across repeated failures and repair only once.
+			if q.retry == nil {
+				q.retry = pl
+			}
+		} else {
+			if q.retry != nil && a.pl.FillQueueGaps(q.retry.Tracks, pl.Tracks) {
+				a.rememberPlaylistTracks(load.ref, pl.Tracks)
+			}
+			a.plQueue = nil
+		}
 	}
 	delete(a.plLoads, load.ref)
 	if a.playlists[load.ref] == pl {

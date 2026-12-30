@@ -232,6 +232,54 @@ func (p *Player) Retrack(fix func(*music.Track)) {
 	}
 }
 
+// FillQueueGaps restores missing entries after a playlist retry, without
+// choosing a track or reopening the one playing. The old queue must still
+// match the partial list, including any repeated tracks in their original order.
+func (p *Player) FillQueueGaps(partial, full []music.Track) bool {
+	if len(partial) == 0 || len(full) <= len(partial) || len(partial) != len(p.queue) || p.at < 0 || p.at >= len(p.order) {
+		return false
+	}
+	for i, t := range partial {
+		if p.queue[i].Key() != t.Key() || p.queue[i].LocalPath != t.LocalPath {
+			return false
+		}
+	}
+	// Match occurrences, not a set of IDs. Don't change anything if the
+	// source replaced or reordered the playlist during the retry.
+	positions := make([]int, 0, len(partial))
+	added := make([]int, 0, len(full)-len(partial))
+	for i, t := range full {
+		if j := len(positions); j < len(partial) && partial[j].Key() == t.Key() {
+			positions = append(positions, i)
+		} else {
+			added = append(added, i)
+		}
+	}
+	if len(positions) != len(partial) {
+		return false
+	}
+	next := slices.Clone(full)
+	for i, k := range positions {
+		next[k] = p.queue[i]
+	}
+	p.queue = next
+	if !p.shuffle && p.pinnedNext == 0 && slices.IsSorted(p.order) {
+		p.at = positions[p.at]
+		p.order = make([]int, len(full))
+		for i := range p.order {
+			p.order[i] = i
+		}
+	} else {
+		// Leave a shuffled history or an explicitly rearranged play order intact.
+		for i, k := range p.order {
+			p.order[i] = positions[k]
+		}
+		p.appendOrder(added)
+	}
+	p.sync()
+	return true
+}
+
 // AppendQueue appends newly loaded tracks of an already-playing list to the
 // active queue without disturbing the current track or history. In shuffle
 // mode, the new tracks are mixed into the upcoming play order.
@@ -245,6 +293,12 @@ func (p *Player) AppendQueue(tracks []music.Track) int {
 	for i := range added {
 		added[i] = start + i
 	}
+	p.appendOrder(added)
+	p.sync()
+	return len(tracks)
+}
+
+func (p *Player) appendOrder(added []int) {
 	if p.shuffle && p.at >= 0 && p.at < len(p.order) {
 		keep := min(max(p.pinnedNext, 0), len(p.order)-p.at-1)
 		split := p.at + 1 + keep
@@ -256,6 +310,4 @@ func (p *Player) AppendQueue(tracks []music.Track) int {
 	} else {
 		p.order = append(p.order, added...)
 	}
-	p.sync()
-	return len(tracks)
 }
