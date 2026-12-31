@@ -134,7 +134,7 @@ func TestGlowPauseIgnoresFadeOut(t *testing.T) {
 	a.redraw()
 	settle(tt)
 	if !bytes.Equal(paused, tt.Image().Pix) {
-		t.Fatalf("paused glow advanced during audio fade-out (lyric=%v, out=%v)", a.pl.LyricPosition(), a.pl.Position())
+		t.Fatalf("paused glow advanced during audio fade-out (pos=%v, out=%v)", a.pl.Position(), out.Position())
 	}
 	if tt.FrameRequested() {
 		t.Fatal("paused glow kept requesting frames after fade-out")
