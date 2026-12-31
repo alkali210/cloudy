@@ -129,8 +129,7 @@ type Player struct {
 	waveKey    string
 	waveStop   context.CancelFunc
 	loading    bool
-	playing    bool           // what the listener wants: false while paused
-	lyricPause *time.Duration // position at the pause press, before the output fades
+	playing    bool // what the listener wants: false while paused
 	err        string
 	gen        int                // counts loads, to drop the results of stale ones
 	cancelLoad context.CancelFunc // stops a load that is no longer selected
@@ -192,6 +191,11 @@ type Player struct {
 	seeking bool
 	seekTo  time.Duration
 	seekGen int
+	// Pausing, the music is heard a moment longer: it fades out, and the
+	// output plays what it holds. The position is where it was as the
+	// listener paused it all the while, pausedAt, and it plays on from there.
+	pausing  bool
+	pausedAt time.Duration
 	// timeline is set while the system is told the position every
 	// second, as it plays (keepTimeline).
 	timeline bool
@@ -384,7 +388,6 @@ func (p *Player) ended() {
 // playRound begins the song that ended over, or has it ready to, paused as
 // its last moment sounded out.
 func (p *Player) playRound() {
-	p.lyricPause = nil
 	p.heardGen = 0
 	// Come in under another song, or set to go out under one, it was shaped
 	// for that once: round again, it begins and ends as it is.
@@ -392,6 +395,7 @@ func (p *Player) playRound() {
 	if p.endFade == p.gen {
 		p.endFade, p.fadeInNext = 0, 0
 	}
+	p.pausing = false
 	p.out.Seek(0)
 	if p.playing {
 		p.out.Play()
@@ -840,7 +844,7 @@ func (p *Player) TogglePlay() {
 	}
 	out := p.out
 	if p.playing {
-		p.lyricPause = new(p.Position())
+		p.pausedAt, p.pausing = p.Position(), true
 		p.playing = false
 		p.cutTail()
 		p.fade.fade(0, fadeOut, func() {
@@ -850,6 +854,7 @@ func (p *Player) TogglePlay() {
 				}
 				if p.out == out {
 					out.Pause()
+					p.backToPause()
 				}
 				// Paused by the listener, a device had to itself
 				// (独占模式) goes back to the system at once, for other
@@ -864,12 +869,22 @@ func (p *Player) TogglePlay() {
 	p.resume(true)
 }
 
+// backToPause moves the audio, faded out, back to where the listener paused
+// it. One set to go into the next song stays where it is, as its end is shaped
+// from there on: only its position is kept, until it plays again.
+func (p *Player) backToPause() {
+	if !p.pausing || p.isArmed() || p.endFade == p.gen {
+		return
+	}
+	p.out.Seek(p.heard(p.pausedAt))
+	p.pausing = false
+}
+
 // resume can restart an ended track for the play button. An explicit seek
 // followed by play must keep the requested position, even near the end.
 func (p *Player) resume(restartAtEnd bool) {
 	out := p.out
-	p.lyricPause = nil
-	p.playing = true
+	p.playing, p.pausing = true, false
 	if !p.seeking && !out.Playing() {
 		if d := out.Duration(); restartAtEnd && d > 0 && out.Position() >= d-time.Second {
 			out.Seek(0)
@@ -893,6 +908,7 @@ func (p *Player) Seek(t time.Duration) {
 		p.pending = t
 		return
 	}
+	p.pausing = false
 	// Moved, it plays on as it is: an end set to fade out, or a beginning
 	// fading in, was of where it was.
 	p.disarm()
@@ -913,7 +929,6 @@ func (p *Player) Seek(t time.Duration) {
 	// the jump, and this one takes its place, playing on from there.
 	if !out.Playing() && !p.seeking {
 		out.Seek(p.heard(t))
-		p.lyricPause = nil
 		if p.playing {
 			// It had just ended, or waited for the radio's next: moved back,
 			// it plays on.
@@ -927,10 +942,6 @@ func (p *Player) Seek(t time.Duration) {
 	p.seekGen++
 	gen := p.seekGen
 	p.seeking, p.seekTo = true, t
-	if p.lyricPause != nil {
-		// A seek during the pause fade takes precedence over the pause point.
-		*p.lyricPause = t
-	}
 	out.Pause()
 	time.AfterFunc(seekGap, func() {
 		p.post(func() {
@@ -1106,22 +1117,14 @@ func (p *Player) TrackLoudness() (lufs, gainDB float64, ok bool) {
 	return loudRef - p.loud.Gain, gainDB, true
 }
 
-// LyricPosition keeps the line and its word highlighting at the pause
-// point while the last audio buffers play out. Playback and media controls
-// still use the actual output position.
-func (p *Player) LyricPosition() time.Duration {
-	if p.lyricPause != nil {
-		return *p.lyricPause
-	}
-	return p.Position()
-}
-
 func (p *Player) Position() time.Duration {
 	switch {
 	case p.out == nil:
 		return p.pending
 	case p.seeking:
 		return p.seekTo
+	case p.pausing:
+		return p.pausedAt
 	}
 	return time.Duration(float64(p.out.Position()) * p.speed())
 }
@@ -1144,7 +1147,6 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 }
 
 func (p *Player) stop() {
-	p.lyricPause = nil
 	p.gen++
 	if p.retryTimer != nil {
 		p.retryTimer.Stop()
@@ -1198,7 +1200,7 @@ func (p *Player) stop() {
 	}
 	p.out, p.stream, p.info, p.stretcher, p.layer, p.curSpeed = nil, nil, nil, nil, nil, 1
 	p.loading = false
-	p.seeking = false
+	p.seeking, p.pausing = false, false
 	p.fade.attach(nil, 1)
 }
 

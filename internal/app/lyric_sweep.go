@@ -466,7 +466,7 @@ func (a *app) lyricNowOn(k *lyricClock, now time.Time, pl *player.Player) time.D
 	if pl == nil {
 		return a.sweepPosFixed // in tests
 	}
-	pos := pl.LyricPosition()
+	pos := pl.Position()
 	var id music.TrackKey
 	if tr := pl.Current(); tr != nil {
 		id = tr.Key()

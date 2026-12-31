@@ -36,7 +36,7 @@ func (p *Player) Hold(pos time.Duration) {
 
 // Attach makes out the current track's audio, playing.
 func (p *Player) Attach(out *audio.Player) {
-	p.lyricPause = nil
+	p.pausing = false
 	p.out = out
 	p.playing = true
 }
