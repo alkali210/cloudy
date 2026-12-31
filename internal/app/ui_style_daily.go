@@ -257,7 +257,7 @@ func (a *app) styleCard(back func() bool) {
 			}, func(w float32) {
 				switch w {
 				case styleFanWidth:
-					artAt = a.styleFanned(songs, fanned, func() { a.playList(songs(), false) })
+					artAt = a.styleFanned(songs, fanned)
 				case deckSmallCover:
 					a.deckCoverArt("small", cover, iconWand, fanned, deckSmallCover)
 				}
@@ -269,7 +269,7 @@ func (a *app) styleCard(back func() bool) {
 // styleFanned is the style songs' first three covers, the first in front,
 // the next two behind it at either side; fanned, they spread and the first
 // shows a button that plays. It returns what tells where the first is.
-func (a *app) styleFanned(songs func() []music.Track, fanned func() bool, play func()) func() ui.Rect {
+func (a *app) styleFanned(songs func() []music.Track, fanned func() bool) func() ui.Rect {
 	spread := easedOn(fanned, ui.Animation{Spring: ui.SpringOptions{Duration: 600 * time.Millisecond, Bounce: 0.3}})
 	var front ui.Element
 	built := false
@@ -313,7 +313,7 @@ func (a *app) styleFanned(songs func() []music.Track, fanned func() bool, play f
 						return ""
 					}, 240, 14)
 					if i == 0 {
-						a.coverPlayButton(fanned, play)
+						a.trackCardPlayButton(fanned, songs)
 					}
 				})
 			}

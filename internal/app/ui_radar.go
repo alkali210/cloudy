@@ -150,11 +150,10 @@ func (a *app) radarSection() {
 			return grid(cols).Style(s.GapX(20), s.GapY(28))
 		}, func(r radar) string { return r.id }, nil, func(r radar) {
 			a.coverCard(coverCard{
-				name:  r.name,
-				cover: func() string { return a.radarCover(r) },
-				sub:   func() string { return radarTitle(r, a.radar.lists[r.id]) },
-				play:  func() { a.loadPlaylist(accountRef(r.id), true) },
-				open:  func() { a.open(route{page: pagePlaylist, ref: accountRef(r.id)}) },
+				name:   r.name,
+				cover:  func() string { return a.radarCover(r) },
+				sub:    func() string { return radarTitle(r, a.radar.lists[r.id]) },
+				target: route{page: pagePlaylist, ref: accountRef(r.id)},
 			})
 		})
 	})

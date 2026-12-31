@@ -52,6 +52,7 @@ const programsPage = 30
 // podcastData is what the app has of a podcast: what it is, and its
 // episodes, the newest first, as far as they have loaded.
 type podcastData struct {
+	ref         music.Ref
 	show        *music.Show
 	loading     bool
 	err         string
@@ -133,6 +134,7 @@ func (a *app) loadPodcast(ref music.Ref) {
 		d = &podcastData{}
 		a.podcasts[ref] = d
 	}
+	d.ref = ref
 	_, separate := sourceExtensions(ref).Podcasts.(podcastDetails)
 	if !d.page.loaded && (separate || d.show != nil) {
 		a.loadPrograms(ref)
@@ -243,6 +245,7 @@ func (a *app) playProgram(d *podcastData, i int) {
 			return
 		}
 		a.pl.PlayQueue(queue, at)
+		a.cardQueue = cardQueue{route{page: pagePodcast, ref: d.ref}, a.pl.QueueGeneration()}
 	}
 }
 
@@ -696,8 +699,7 @@ func (a *app) podcastCard(pod *music.Show) {
 	ref := music.Ref{Source: publicSource("podcasts"), ID: pod.ID}
 	a.coverCard(coverCard{
 		name: pod.Name, cover: func() string { return pod.ImageURL }, plays: pod.PlayCount,
-		sub:  just(cmp.Or(pod.LastEpisode, pod.Note, pod.Publisher)),
-		play: func() { a.playPodcast(ref) },
-		open: func() { a.open(route{page: pagePodcast, ref: ref}) },
+		sub:    just(cmp.Or(pod.LastEpisode, pod.Note, pod.Publisher)),
+		target: route{page: pagePodcast, ref: ref},
 	})
 }

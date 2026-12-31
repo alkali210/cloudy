@@ -292,6 +292,7 @@ type app struct {
 	radioStarting string        // the radio asked for its first songs, or ""
 	playGen       int           // counts what was asked to play once loaded (play_request.go)
 	playlistPlay  *playlistPlay // the playlist to play once it has loaded, if one is
+	cardQueue     cardQueue     // which cover's transport controls the current queue
 
 	volume        float64
 	volumeOpen    bool        // the volume popover of the player bar shows

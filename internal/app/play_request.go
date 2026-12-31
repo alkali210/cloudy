@@ -10,6 +10,60 @@ import (
 // chosen since, even the same thing again, takes its place.
 type playRequest struct{ gen, choice, account int }
 
+// cardQueue identifies the collection that started the queue. Its identity
+// survives skipping, shuffling and progressive loads, even if the page's
+// cache has since changed or been evicted.
+type cardQueue struct {
+	target route
+	gen    int
+}
+
+func (a *app) cardCurrent(target route) bool {
+	if a.pl.Current() == nil || a.pl.Radio() != "" || a.inMultiTogether() {
+		return false
+	}
+	if q := a.cardQueue; q.gen == a.pl.QueueGeneration() && !q.target.ref.IsZero() {
+		return q.target == target
+	}
+	if target.page != pagePlaylist {
+		return false
+	}
+	// A restored queue or one started directly from the songs has no tag.
+	pl := a.playlists[target.ref]
+	return pl != nil && a.cardSongsCurrent(pl.Tracks)
+}
+
+// Check the middle too before letting a card control an unnamed queue.
+func (a *app) cardSongsCurrent(songs []music.Track) bool {
+	if !a.queueIs(songs) {
+		return false
+	}
+	q := a.pl.Queue()
+	for i := range songs {
+		if !sameSong(&q[i], &songs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *app) toggleCardPlayback() {
+	// A delayed response to another card must not undo this choice.
+	a.requestPlay()
+	a.playlistPlay = nil
+	a.pl.TogglePlay()
+}
+
+func (a *app) playCard(target route) {
+	if a.cardCurrent(target) {
+		a.toggleCardPlayback()
+	} else if target.page == pagePodcast {
+		a.playPodcast(target.ref)
+	} else {
+		a.loadPlaylist(target.ref, true)
+	}
+}
+
 // requestPlay asks to play something still to load, instead of anything
 // asked for before.
 func (a *app) requestPlay() playRequest {
