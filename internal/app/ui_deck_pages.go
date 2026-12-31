@@ -373,8 +373,9 @@ func (a *app) fmSheet(back func() bool) {
 // opening its playlist. The rest of it opens 私人雷达's playlist.
 func (a *app) radarSheet(back func() bool) {
 	r := radars[0]
+	target := route{page: pagePlaylist, ref: accountRef(r.id)}
 	cover := func() string { return a.radarCover(r) }
-	a.deckSheet(deckRadar, back, cover, func() { a.open(route{page: pagePlaylist, ref: accountRef(r.id)}) }, func() {
+	a.deckSheet(deckRadar, back, cover, func() { a.open(target) }, func() {
 		deckLabel(iconRadar, "私人雷达 · 每天更新")
 		deckTitle(now(func() string { return radarTitle(r, a.radar.lists[r.id]) }))
 		ui.Text(now(func() string {
@@ -384,7 +385,9 @@ func (a *app) radarSheet(back func() bool) {
 			return r.desc
 		})).Style(s.FontSize(13), s.TextColor(white.Alpha(0.8)), s.MaxLines(1))
 		ui.Row().Style(s.Gap(10), s.Margin(12, 0, 0, 0)).Children(func() {
-			pillButton(iconPlay, "播放", white, s.Hex("#1d1d1f")).OnClick(func() { a.loadPlaylist(accountRef(r.id), true) })
+			by(func() bool { return a.pl.Playing() && a.cardCurrent(target) }, func(playing bool) {
+				pillButton(pick2(playing, iconPause, iconPlay), pick2(playing, "暂停", "播放"), white, s.Hex("#1d1d1f")).OnClick(func() { a.playCard(target) })
+			})
 		})
 	}, func(hovered func() bool) {
 		when(func() bool { return a.deckInner() >= 1040 }, func() {

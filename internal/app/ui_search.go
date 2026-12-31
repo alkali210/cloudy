@@ -356,7 +356,6 @@ func (a *app) foundPlaylistCard(ref music.Ref, pl *music.Playlist) {
 	}
 	a.coverCard(coverCard{
 		name: pl.Name, cover: func() string { return a.playlistCover(ref, pl) }, plays: pl.PlayCount, sub: just(sub),
-		play: func() { a.loadPlaylist(ref, true) },
-		open: func() { a.open(route{page: pagePlaylist, ref: ref}) },
+		target: route{page: pagePlaylist, ref: ref},
 	})
 }

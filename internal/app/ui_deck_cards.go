@@ -143,7 +143,7 @@ func (a *app) flatDeckItemOf(pg deckPage) flatDeckItem {
 			open: func() { a.open(route{page: pageDaily}) },
 			play: func() {
 				if ours, _ := a.dailyPlaying(); ours {
-					a.pl.TogglePlay()
+					a.toggleCardPlayback()
 					return
 				}
 				if len(a.daily) > 0 {
@@ -169,7 +169,7 @@ func (a *app) flatDeckItemOf(pg deckPage) flatDeckItem {
 			play: func() {
 				songs := a.style.songs.Tracks
 				if a.queueIs(songs) {
-					a.pl.TogglePlay()
+					a.toggleCardPlayback()
 					return
 				}
 				if len(songs) > 0 {
@@ -179,10 +179,7 @@ func (a *app) flatDeckItemOf(pg deckPage) flatDeckItem {
 		}
 	case deckRadar:
 		r := radars[0]
-		ours := func() bool {
-			pl := a.playlists[accountRef(r.id)]
-			return pl != nil && a.queueIs(pl.Tracks)
-		}
+		target := route{page: pagePlaylist, ref: accountRef(r.id)}
 		return flatDeckItem{
 			pg:    pg,
 			title: just("私人雷达"),
@@ -193,15 +190,9 @@ func (a *app) flatDeckItemOf(pg deckPage) flatDeckItem {
 				return "根据听歌口味每天更新"
 			},
 			cover:   func() string { return a.radarCover(r) },
-			playing: func() bool { return ours() && a.pl.Playing() },
-			open:    func() { a.open(route{page: pagePlaylist, ref: accountRef(r.id)}) },
-			play: func() {
-				if ours() {
-					a.pl.TogglePlay()
-					return
-				}
-				a.loadPlaylist(accountRef(r.id), true)
-			},
+			playing: func() bool { return a.pl.Playing() && a.cardCurrent(target) },
+			open:    func() { a.open(target) },
+			play:    func() { a.playCard(target) },
 		}
 	case deckFM:
 		return flatDeckItem{
@@ -223,7 +214,7 @@ func (a *app) flatDeckItemOf(pg deckPage) flatDeckItem {
 			open: func() { a.open(route{page: pageFM}) },
 			play: func() {
 				if a.fmPlaying() != nil {
-					a.pl.TogglePlay()
+					a.toggleCardPlayback()
 					return
 				}
 				a.playFM()
@@ -247,7 +238,7 @@ func (a *app) flatDeckItemOf(pg deckPage) flatDeckItem {
 				r, _ := a.deckWeekReport(time.Now())
 				tracks := a.ledgerTracks(a.weekTracks(r))
 				if a.queueIs(tracks) {
-					a.pl.TogglePlay()
+					a.toggleCardPlayback()
 					return
 				}
 				if len(tracks) > 0 {
@@ -269,36 +260,6 @@ func (a *app) deckReveal(show func() bool, hidden, shown s.Attr) s.Attr {
 	}
 	return s.Of(opacity, hidden, s.When(show, shown),
 		ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: motionPress}))
-}
-
-// flatDeckPlayCircle renders a circular play/pause button that reveals on
-// hover or stays visible while the item is actively playing.
-func (a *app) flatDeckPlayCircle(shown, playing func() bool, size float32, onPlay func()) ui.Element {
-	scale := size / 38
-	visible := now(func() bool { return shown() || playing() })
-	b := ui.ButtonBase().Label(now(func() string {
-		if playing() {
-			return "暂停"
-		}
-		return "播放"
-	})).FocusRing(false).Style(
-		square(size), s.Radius(999), centered, s.TextColor(white),
-		s.Shadow(s.BoxShadow{Y: 4 * scale, Blur: 12 * scale, Color: s.RGBA(0, 0, 0, 0.3)}),
-		s.Background(pal.accent),
-		a.deckReveal(visible, s.Scale(0.84), s.Scale(1)),
-	).OnClick(onPlay)
-	if a.motion == motionFull {
-		b.Style(s.Hover(s.Opacity(1), s.Scale(1.08)))
-	}
-	return b.Children(func() {
-		by(playing, func(on bool) {
-			if on {
-				ui.Icon(iconPause).Style(square(15 * scale))
-			} else {
-				ui.Icon(iconPlay).Style(square(15*scale), s.Margin(0, 0, 0, 2*scale))
-			}
-		})
-	})
 }
 
 // drawDeckSurface paints Cloudy's cover-tinted backdrop at any corner radius
@@ -438,7 +399,7 @@ func (a *app) deckRichCard(pg deckPage, compact func() bool) {
 
 			// Floating play/pause circle (FM has its own inline control pill).
 			if pg != deckFM {
-				a.flatDeckPlayCircle(hovered, it.playing, 36, it.play).Style(s.Position(s.Absolute), s.Bottom(10), s.Right(10))
+				a.cardPlayButton(hovered, it.playing, 36, it.play)
 			}
 		})
 		ui.Text(now(it.title)).Style(cardName)
@@ -738,17 +699,9 @@ func (a *app) richFMVisual(hovered, active, compact func() bool) {
 					}
 					return "播放"
 				})).FocusRing(false).Style(square(26), s.Radius(999), centered, s.Background(white), s.TextColor(s.Hex("#1d1d1f"))).OnClick(func() {
-					a.pl.TogglePlay()
+					a.toggleCardPlayback()
 				})
-				btn.Children(func() {
-					by(playing, func(on bool) {
-						if on {
-							ui.Icon(iconPause).Style(square(11))
-						} else {
-							ui.Icon(iconPlay).Style(square(11), s.Margin(0, 0, 0, 1.5))
-						}
-					})
-				})
+				btn.Children(func() { a.cardPlayIcon(playing, 12) })
 				iconButton(iconNext, 15, white.Alpha(0.9), "下一首").Style(square(26)).OnClick(a.controlNext)
 				when(func() bool { return a.profile != nil }, func() {
 					iconButton(iconTrash, 14, white.Alpha(0.85), "不喜欢").Style(square(26)).OnClick(a.trashFM)

@@ -212,8 +212,7 @@ func (a *app) chartsPage() {
 func (a *app) listCard(ref music.Ref, pl *music.Playlist) ui.Element {
 	return a.coverCard(coverCard{
 		name: pl.Name, cover: func() string { return a.playlistCover(ref, pl) }, plays: pl.PlayCount, sub: just(pl.Updates),
-		play: func() { a.loadPlaylist(ref, true) },
-		open: func() { a.open(route{page: pagePlaylist, ref: ref}) },
+		target: route{page: pagePlaylist, ref: ref},
 	})
 }
 
@@ -226,14 +225,13 @@ func (a *app) playlistCard(pl *music.Playlist) ui.Element {
 
 // A coverCard is a playlist's card, or a podcast's: its cover, with how many
 // times it was played on it, over its name and a line under that. The
-// button on the cover calls play, a click on the rest open.
+// button controls playback, a click on the rest opens the target.
 type coverCard struct {
-	name  string
-	cover func() string
-	plays float64
-	sub   func() string // none, if it gives ""
-	play  func()
-	open  func()
+	name   string
+	cover  func() string
+	plays  float64
+	sub    func() string // none, if it gives ""
+	target route
 }
 
 // coverCard makes the card k says.
@@ -254,7 +252,9 @@ func (a *app) coverCard(k coverCard) ui.Element {
 					ui.Text(plays(k.plays)).Style(s.FontSize(10.5), s.FontWeight(600))
 				})
 			}
-			a.coverPlayButton(hovered, k.play)
+			a.cardPlayButton(hovered, func() bool {
+				return a.pl.Playing() && a.cardCurrent(k.target)
+			}, 38, func() { a.playCard(k.target) })
 		})
 		a.landBack(art, k.cover())
 		ui.Text(k.name).Style(cardName)
@@ -264,7 +264,7 @@ func (a *app) coverCard(k coverCard) ui.Element {
 	})
 	return card.OnClick(func() {
 		a.flyFrom(k.cover(), art.Bounds(), 14)
-		k.open()
+		a.open(k.target)
 	})
 }
 
@@ -298,27 +298,62 @@ func (a *app) coverFillOf(key any, url func() string, px, smallPx int, radius fl
 	a.coverIn(of, radius, nil)
 }
 
-// coverPlayButton plays a playlist or a podcast from its card, without
-// opening it.
-func (a *app) coverPlayButton(shown func() bool, play func()) ui.Element {
-	return a.coverPlay(shown, 38, "播放", false).Style(s.Position(s.Absolute), s.Bottom(10), s.Right(10)).OnClick(play)
+// Cards without a playlist ID play the songs on the card itself.
+func (a *app) trackCardPlayButton(shown func() bool, songs func() []music.Track) {
+	ours := func() bool {
+		return !a.inMultiTogether() && a.pl.Radio() == "" && a.cardSongsCurrent(songs())
+	}
+	a.cardPlayButton(shown, func() bool { return a.pl.Playing() && ours() }, 38, func() {
+		if ours() {
+			a.toggleCardPlayback()
+		} else if tracks := songs(); len(tracks) > 0 {
+			a.playList(tracks, false)
+		}
+	})
+}
+
+// cardPlayButton stays visible while playing, even when the pointer leaves.
+func (a *app) cardPlayButton(shown, playing func() bool, size float32, play func()) {
+	scale := size / 38
+	on := ui.NewMemo(now(playing))
+	visible := now(func() bool { return shown() || on.Get() })
+	b := ui.ButtonBase().Label(func() string {
+		if on.Get() {
+			return "暂停"
+		}
+		return "播放"
+	}).FocusRing(false).Style(
+		s.Position(s.Absolute), s.Bottom(10), s.Right(10),
+		square(size), s.Radius(999), centered, s.TextColor(white),
+		s.Shadow(s.BoxShadow{Y: 4 * scale, Blur: 12 * scale, Color: s.RGBA(0, 0, 0, 0.3)}),
+		s.Background(pal.accent), a.deckReveal(visible, s.Scale(0.84), s.Scale(1)),
+		s.FocusVisible(s.Opacity(1), s.Scale(1)),
+	).OnClick(play)
+	if a.motion == motionFull {
+		b.Style(s.Hover(s.Opacity(1), s.Scale(1.08)))
+	}
+	b.Children(func() { a.cardPlayIcon(on.Get, 16) })
+}
+
+func (a *app) cardPlayIcon(playing func() bool, size float32) {
+	if a.motion == motionFull {
+		nPlayPause(now(playing), just(size))
+		return
+	}
+	by(playing, func(on bool) {
+		ui.Icon(pick2(on, iconPause, iconPlay)).Style(square(size))
+	})
 }
 
 // coverPlayControl reveals the private message play button on keyboard focus.
 func (a *app) coverPlayControl(shown func() bool, size float32, label string) ui.Element {
-	return a.coverPlay(shown, size, label, true)
-}
-
-func (a *app) coverPlay(shown func() bool, size float32, label string, revealOnFocus bool) ui.Element {
 	scale := size / 38
 	b := ui.ButtonBase().Label(label).FocusRing(false).Style(square(size), s.Radius(999), centered, s.TextColor(white),
 		s.Shadow(s.BoxShadow{Y: 4 * scale, Blur: 12 * scale, Color: s.RGBA(0, 0, 0, 0.3)}), s.Background(pal.accent),
 		s.Opacity(0), s.Scale(0.8), s.Y(6*scale), s.When(shown, s.Opacity(1), s.Scale(1), s.Y(0)),
 		s.Hover(s.Opacity(1), s.Scale(1.08), s.Y(0)),
 		ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Snappy}))
-	if revealOnFocus {
-		b.Style(s.FocusVisible(s.Opacity(1), s.Scale(1), s.Y(0)))
-	}
+	b.Style(s.FocusVisible(s.Opacity(1), s.Scale(1), s.Y(0)))
 	return b.Children(func() { ui.Icon(iconPlay).Style(square(15*scale), s.Margin(0, 0, 0, 2*scale)) })
 }
 

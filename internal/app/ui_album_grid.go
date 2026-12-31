@@ -129,10 +129,11 @@ func (a *app) albumGroupCard(g albumGroup, tracks func() []music.Track) ui.Eleme
 					ui.Icon(iconAlbum).Style(square(40), s.TextColor(pal.muted))
 				})
 			}
-			a.coverPlayButton(hovered, func() {
+			a.trackCardPlayButton(hovered, func() []music.Track {
 				if t := tracks(); g.start+g.n <= len(t) {
-					a.playList(t[g.start:g.start+g.n], false)
+					return t[g.start : g.start+g.n]
 				}
+				return nil
 			})
 		})
 		// Its cover flies back here as its album closes.

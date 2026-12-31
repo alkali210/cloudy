@@ -163,9 +163,10 @@ func (a *app) listSongsInAll(tracks []music.Track) (int, bool) {
 	return a.artistSongsInAll(tracks)
 }
 
-// attachPlaylistQueue remembers that the player's current queue started from a
-// hydrating playlist so later chunks from that same load append into it.
+// attachPlaylistQueue records the playlist for its cards. Only a hydrating
+// playlist also needs a binding for appending later chunks.
 func (a *app) attachPlaylistQueue(ref music.Ref) {
+	a.cardQueue = cardQueue{route{page: pagePlaylist, ref: ref}, a.pl.QueueGeneration()}
 	load := a.plLoads[ref]
 	pl := a.playlists[ref]
 	if load == nil || pl == nil || len(pl.Tracks) == 0 || a.pl.Radio() != "" || a.inTogether() {
@@ -182,7 +183,7 @@ func (a *app) attachPlaylistQueue(ref music.Ref) {
 }
 
 // maybeAttachPlaylistQueue attaches the active player queue when tracks is the
-// unfiltered, unsorted track list of an open hydrating playlist (including a
+// unfiltered, unsorted track list of an open playlist (including a
 // full unsorted clone returned by queueShown after an in-list search).
 func (a *app) maybeAttachPlaylistQueue(tracks []music.Track) {
 	if a.route.page != pagePlaylist || len(tracks) == 0 {
@@ -190,7 +191,7 @@ func (a *app) maybeAttachPlaylistQueue(tracks []music.Track) {
 	}
 	ref := a.route.ref
 	pl := a.playlists[ref]
-	if pl == nil || a.plLoads[ref] == nil || len(pl.Tracks) != len(tracks) {
+	if pl == nil || len(pl.Tracks) != len(tracks) {
 		return
 	}
 	if &pl.Tracks[0] == &tracks[0] {
