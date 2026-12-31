@@ -51,6 +51,52 @@ func TestGlowIdle(t *testing.T) {
 	}
 }
 
+// Pausing stopped the glow's frame requests. Resuming within the same line
+// used to leave it at the paused syllable until the next line appeared.
+func TestGlowResumesWithinLine(t *testing.T) {
+	a := newTestApp()
+	a.settings.GlowLevel, a.glowColor = 1, white
+	a.pl.PlayQueue([]music.Track{missing(t, -1)}, 0)
+	a.pl.Seek(time.Second)
+	line := lyrics.Line{Text: "WWWWWWWW", Timed: true, End: 4 * time.Second,
+		Words: []lyrics.Word{{Text: "WWWWWWWW", End: 4 * time.Second}}}
+	tt := ui.NewTester(func() {
+		a.liveHere()
+		ui.Current().Root().Style(style.Background(style.RGB(0, 0, 0)))
+		ui.Box().Style(fills).Children(func() {
+			a.lineGlow(line, 0, linesStyle{size: 40, weight: 800, lineHeight: 1.25})
+		})
+	}, 480, 100)
+	defer tt.Close()
+	settle(tt)
+	a.pl.TogglePlay()
+	a.redraw()
+	settle(tt)
+	if a.pl.Playing() || tt.FrameRequested() {
+		t.Fatal("the paused glow did not settle")
+	}
+	paused := tt.Image()
+	a.pl.TogglePlay()
+	a.redraw()
+	tt.Frame()
+	// Only the glow's own animation should keep it moving from here.
+	a.pl.Seek(3 * time.Second)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if bytes.Equal(paused.Pix, tt.Image().Pix) {
+		t.Fatalf("the glow stayed where playback paused (playing=%v, position=%v, drawn=%v)", a.pl.Playing(), a.pl.Position(), a.lyricClock.shown)
+	}
+	a.pl.TogglePlay()
+	a.redraw()
+	settle(tt)
+	a.pl.Seek(time.Second)
+	a.redraw()
+	settle(tt)
+	if !bytes.Equal(paused.Pix, tt.Image().Pix) || tt.FrameRequested() {
+		t.Fatal("seeking back while paused did not restore the resting glow")
+	}
+}
+
 // With NM_FRAMES set, saves Now Playing's glow at rest, and with the pointer
 // on the progress bar, the volume and the line sung, for comparing them.
 func TestGlowFrames(t *testing.T) {
