@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/nya-owo/cloudy/internal/audio"
 	"github.com/nya-owo/cloudy/internal/lyrics"
 	"github.com/nya-owo/cloudy/internal/music"
 )
@@ -48,6 +49,95 @@ func TestGlowIdle(t *testing.T) {
 	tt.Advance(2 * time.Second)
 	if tt.FrameRequested() {
 		t.Error("the glow keeps drawing while nothing changes")
+	}
+}
+
+// Pausing stopped the glow's frame requests. Resuming within the same line
+// used to leave it at the paused syllable until the next line appeared.
+func TestGlowResumesWithinLine(t *testing.T) {
+	a := newTestApp()
+	a.settings.GlowLevel, a.glowColor = 1, white
+	a.pl.PlayQueue([]music.Track{missing(t, -1)}, 0)
+	a.pl.Seek(time.Second)
+	line := lyrics.Line{Text: "WWWWWWWW", Timed: true, End: 4 * time.Second,
+		Words: []lyrics.Word{{Text: "WWWWWWWW", End: 4 * time.Second}}}
+	tt := ui.NewTester(func() {
+		a.liveHere()
+		ui.Current().Root().Style(style.Background(style.RGB(0, 0, 0)))
+		ui.Box().Style(fills).Children(func() {
+			a.lineGlow(line, 0, linesStyle{size: 40, weight: 800, lineHeight: 1.25})
+		})
+	}, 480, 100)
+	defer tt.Close()
+	settle(tt)
+	a.pl.TogglePlay()
+	a.redraw()
+	settle(tt)
+	if a.pl.Playing() || tt.FrameRequested() {
+		t.Fatal("the paused glow did not settle")
+	}
+	paused := tt.Image()
+	a.pl.TogglePlay()
+	a.redraw()
+	tt.Frame()
+	// Only the glow's own animation should keep it moving from here.
+	a.pl.Seek(3 * time.Second)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if bytes.Equal(paused.Pix, tt.Image().Pix) {
+		t.Fatalf("the glow stayed where playback paused (playing=%v, position=%v, drawn=%v)", a.pl.Playing(), a.pl.Position(), a.lyricClock.shown)
+	}
+	a.pl.TogglePlay()
+	a.redraw()
+	settle(tt)
+	a.pl.Seek(time.Second)
+	a.redraw()
+	settle(tt)
+	if !bytes.Equal(paused.Pix, tt.Image().Pix) || tt.FrameRequested() {
+		t.Fatal("seeking back while paused did not restore the resting glow")
+	}
+}
+
+// Pressing pause during a word starts a short audio fade-out while buffered
+// output finishes playing. The word sweep and glow must stay at the pause
+// point instead of stepping forward when that fade ends and redraws.
+func TestGlowPauseIgnoresFadeOut(t *testing.T) {
+	a := newTestApp()
+	a.settings.GlowLevel, a.glowColor = 1, white
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Duration: 60000})})
+	out := audio.NewPlayer(&silence{})
+	defer out.Close()
+	out.SetVolume(0)
+	a.pl.Attach(out)
+	const pauseAt = 1393 * time.Millisecond
+	out.Seek(pauseAt)
+	line := lyrics.Line{Text: "WWWWWWWW", Timed: true, End: 4 * time.Second,
+		Words: []lyrics.Word{{Text: "WWWWWWWW", End: 4 * time.Second}}}
+	tt := ui.NewTester(func() {
+		a.liveHere()
+		ui.Current().Root().Style(style.Background(style.RGB(0, 0, 0)))
+		ui.Box().Style(fills).Children(func() {
+			a.lineGlow(line, 0, linesStyle{size: 40, weight: 800, lineHeight: 1.25})
+		})
+	}, 480, 100)
+	defer tt.Close()
+	tt.Frame()
+	a.pl.TogglePlay()
+	a.redraw()
+	settle(tt)
+	paused := bytes.Clone(tt.Image().Pix)
+
+	// Simulate the audio output advancing ~0.3 s during fade-out and buffer drain,
+	// then stopping and triggering a redraw.
+	out.Seek(1700 * time.Millisecond)
+	out.Pause()
+	a.redraw()
+	settle(tt)
+	if !bytes.Equal(paused, tt.Image().Pix) {
+		t.Fatalf("paused glow advanced during audio fade-out (lyric=%v, out=%v)", a.pl.LyricPosition(), a.pl.Position())
+	}
+	if tt.FrameRequested() {
+		t.Fatal("paused glow kept requesting frames after fade-out")
 	}
 }
 

@@ -300,7 +300,7 @@ func (a *app) lyricShift(ref music.Ref) time.Duration {
 
 // lyricPos is where in the lyrics of the song playing the music is.
 func (a *app) lyricPos() time.Duration {
-	pos := a.pl.Position()
+	pos := a.pl.LyricPosition()
 	if tr := a.pl.Current(); tr != nil {
 		pos += a.lyricShift(tr.Ref())
 	}

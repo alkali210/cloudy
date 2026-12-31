@@ -70,7 +70,7 @@ type glowLayer struct {
 const lineAfter = 900 * time.Millisecond
 
 func (a *app) glowLayer(l lyrics.Line, next time.Duration, st linesStyle, g glowLayer) {
-	ui.Box().Style(fills).Blur(st.size * g.blur).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+	paint := func(p *ui.Painter, r ui.Rect) {
 		lay, row, x, pos, i := a.sweepLaidIn(p, r, l, st)
 		if i < 0 {
 			return
@@ -100,6 +100,13 @@ func (a *app) glowLayer(l lyrics.Line, next time.Duration, st linesStyle, g glow
 				paintSweep(p, lay, at, row, x, sweepPaint{dim: glow.Alpha(0), bright: glow.Alpha(min(g.held*hp.light, 1)), feather: feather, only: hp})
 			}
 		}
+	}
+	// Repainting a blurred element reuses its cached image. Redraw the
+	// child so a seek or resume refreshes that image after sweepLaidIn
+	// stopped requesting frames on pause.
+	ui.Box().Style(fills).Blur(st.size * g.blur).PassThrough(true).Children(func() {
+		ink := ui.Box().Style(fills).PassThrough(true).Draw(paint)
+		redrawn(ink, func() {})
 	})
 }
 
