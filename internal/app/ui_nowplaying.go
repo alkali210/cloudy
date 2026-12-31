@@ -1062,10 +1062,9 @@ func (a *app) lyricsPane(v *npView) {
 			npFadeBar(a.plainLyrics(lines, now(func() float32 { return 24 * a.lyricScale() }), at.tall), v.calm)
 			return
 		} else {
-			pos := func() time.Duration { return a.pl.Position() + a.lyricShift(tr.Ref()) }
 			scroll := a.timedLines(timedLines{
 				lines: func() []lyrics.Line { return lines },
-				pos:   pos,
+				pos:   a.lyricPos,
 				cur:   lyrics.Index,
 				dots:  true,
 				menu:  a.lyricLineMenu,

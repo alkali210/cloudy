@@ -4,8 +4,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nya-owo/cloudy/internal/audio"
 	"github.com/nya-owo/cloudy/internal/music"
 )
+
+// The output can advance across a line boundary as it fades out. Neither
+// the current line nor its word sweep should follow it after a pause.
+func TestLyricPauseIgnoresFadeOut(t *testing.T) {
+	a := newTestApp()
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Duration: 60000})})
+	out := audio.NewPlayer(&silence{})
+	defer out.Close()
+	out.SetVolume(0)
+	a.pl.Attach(out)
+	now := time.Unix(1000, 0)
+	check := func(want time.Duration) {
+		t.Helper()
+		now = now.Add(300 * time.Millisecond)
+		if line, word := a.lyricPos(), a.lyricNow(now, a.pl); line != want || word != want {
+			t.Fatalf("line at %v, word at %v, want both at %v", line, word, want)
+		}
+	}
+	const pause = 1900 * time.Millisecond
+	out.Seek(pause)
+	check(pause)
+	a.pl.TogglePlay()
+	// Move just the audio clock, without a user seek or a wall-clock wait.
+	out.Seek(pause + 300*time.Millisecond)
+	check(pause)
+	a.pl.Seek(pause + 50*time.Millisecond)
+	check(pause + 50*time.Millisecond)
+	a.pl.TogglePlay()
+	out.Pause()
+	out.Seek(3 * time.Second)
+	check(3 * time.Second)
+}
 
 // Seeked to the start of a line, the player's position stands still a while
 // before the output goes: the clock waits for it rather than running ahead
