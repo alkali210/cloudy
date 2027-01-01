@@ -465,17 +465,19 @@ func (a *app) richDailyVisual(active, compact func() bool) {
 					s.Left(func() float32 { return baseL + sleeve*0.18 + travel*out.Get() }),
 					square(disc), s.Radius(999),
 					s.Shadow(s.BoxShadow{Y: 6, Blur: 14, Spread: -4, Color: s.RGBA(0, 0, 0, 0.5)}))
+				seen := inSight(rec)
 				rec.Draw(func(p *ui.Painter, r ui.Rect) {
 					spin := &a.dailySpin
 					spin.to = turn()
 					if a.motion != motionFull {
 						spin.speed = 0
-					} else if spin.step(p.Now(), spin.to) && inSight(p, r) {
+					} else if spin.step(p.Now(), spin.to) && seen.Peek() {
 						p.AnimationFrame()
 					}
 					drawRecord(p, r, labelBmp(), float32(spin.angle))
 				})
 				redrawn(rec, func() {
+					seen.Get()
 					turn()
 					labelBmp()
 					playing()
