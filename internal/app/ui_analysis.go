@@ -500,56 +500,6 @@ func (a *app) analysisPane(tr func() *music.Track, accent func() style.Color, w,
 	})
 }
 
-// anProgressLayout lays out the transport buttons, clocks and scrubber on
-// the analysis top card, in coordinates local to the composition at scale s.
-type anProgressLayout struct {
-	icon      float32
-	ctlLeft   float32
-	ctlH      float32
-	ctlGap    float32
-	clockSize float32
-	posX      float32
-	barLeft   float32
-	barW      float32
-	durRight  float32
-}
-
-func anProgressRow(s, W float32) anProgressLayout {
-	fl := anFloor(s)
-	textW, _, _ := anCols(W)
-	S := func(v float32) float32 { return v * s }
-
-	textLeft := S(anTextX)
-	durRight := S(anTextX + textW)
-	clockSize := max(13*fl, S(13))
-	icon := max(25*fl, S(25))
-	ctlGap := S(2)
-	// roundButton adds roundButtonPad (unscaled) to each icon's hit box.
-	// Align the prev glyph with textLeft and measure the three buttons' real
-	// span so they stay clear of the elapsed time at every window scale.
-	ctlLeft := textLeft - roundButtonPad/2
-	ctlW := (0.85+1.15+0.85)*icon + 3*roundButtonPad + 2*ctlGap
-	ctlRight := ctlLeft + ctlW
-	ctlH := max(2*icon, icon*1.15+roundButtonPad)
-
-	const ctlBaseW = 150
-	posX := max(textLeft+S(ctlBaseW), ctlRight+max(12, S(20)))
-	clockSlot := max(S(58), clockSize*4)
-	barLeft := posX + clockSlot
-	barRight := durRight - clockSlot
-	return anProgressLayout{
-		icon:      icon,
-		ctlLeft:   ctlLeft,
-		ctlH:      ctlH,
-		ctlGap:    ctlGap,
-		clockSize: clockSize,
-		posX:      posX,
-		barLeft:   barLeft,
-		barW:      max(0, barRight-barLeft),
-		durRight:  durRight,
-	}
-}
-
 // analysisView is the composition of analysisPane at scale s, tall high and
 // W wide, its corner at x0, y0.
 func (a *app) analysisView(tr func() *music.Track, accent func() style.Color, calm func() float32, s, tall, W float32, x0, y0 func() float32) {
@@ -561,8 +511,15 @@ func (a *app) analysisView(tr func() *music.Track, accent func() style.Color, ca
 	at := func(x, y, w, h float32) style.Attr {
 		return style.Of(style.Position(style.Absolute), style.Left(S(x)), style.Top(S(y)), style.Width(S(w)), style.Height(S(h)))
 	}
-	// The progress's row: the buttons, the time, the bar, the time.
-	row := anProgressRow(s, W)
+	// The progress's row: the buttons, the time, the bar, the time. The
+	// buttons' rings and the times' type go no smaller than they are read
+	// and pressed at, so in a small window they take more than their share,
+	// and the bar what is left: the next button lay over the time (#998).
+	icon := max(25*fl, S(25))
+	prevW, playW := icon*0.85+16, icon*1.15+16 // as roundButton has them
+	rowEnd := S(anTextX + textW)
+	timeX := S(anTextX) + max(S(150), 2*prevW+playW+2*S(2)-8)
+	timeW := 58 * max(fl, s)
 	ui.Box().Key("an").Style(style.Position(style.Absolute), style.Left(x0), style.Top(y0), style.Width(S(W)), style.Height(S(tall))).Children(func() {
 		// The top card, the record half out of its sleeve over it, the cover.
 		info := ui.Box().Key("an-info").Style(at(0, anInfoY, W, anInfoH))
@@ -574,17 +531,17 @@ func (a *app) analysisView(tr func() *music.Track, accent func() style.Color, ca
 			}
 			// The times either side of the progress, and the little
 			// spectrum under it.
-			clockMaxW := max(S(80), row.clockSize*6)
 			clockAt := func(x float32, d time.Duration, right bool) {
-				t := spanOf(clock(d), row.clockSize, white.Alpha(0.6), style.FontWeight(500), style.FontFeatures("tnum"))
-				tw, th := winPainter{p}.MeasureText(clockMaxW, t)
+				t := spanOf(clock(d), max(13*fl, S(13)), white.Alpha(0.6), style.FontWeight(500), style.FontFeatures("tnum"))
+				tw, th := winPainter{p}.MeasureText(timeW, t)
 				if right {
 					x -= tw
 				}
-				p.RichText(x, r.Y+S(262)-th/2, clockMaxW, t)
+				// On the buttons' middle, however tall the font's lines are.
+				p.RichText(x, r.Y+S(262)-th/2, timeW, t)
 			}
-			clockAt(r.X+row.posX, pl.Position(), false)
-			clockAt(r.X+row.durRight, pl.Duration(), true)
+			clockAt(r.X+timeX, pl.Position(), false)
+			clockAt(r.X+rowEnd, pl.Duration(), true)
 			anMiniSpectrum(p, ui.Rect{X: r.X + S(anTextX), Y: r.Y + S(298), W: S(textW), H: S(40)}, st, s)
 			if pl.Playing() {
 				// The clock again when its second turns.
@@ -695,18 +652,18 @@ func (a *app) analysisView(tr func() *music.Track, accent func() style.Color, ca
 		})
 		// The buttons: the song before, play, the next. Calm, they fade, as
 		// Now Playing's controls do; the progress stays.
-		transport := ui.Row().Key("an-transport").Style(style.Position(style.Absolute), style.Left(row.ctlLeft), style.Top(S(anInfoY+262)-row.ctlH/2), style.Height(row.ctlH),
-			style.Gap(row.ctlGap), style.Align(style.Center), ui.LiveOpacity(func() float32 { return 1 - npCalmFade(calm()) }))
+		transport := ui.Row().Key("an-transport").Style(style.Position(style.Absolute), style.Left(S(anTextX)-8), style.Top(S(anInfoY+262)-icon), style.Height(2*icon),
+			style.Gap(S(2)), style.Align(style.Center), ui.LiveOpacity(func() float32 { return 1 - npCalmFade(calm()) }))
 		transport.Children(func() {
-			iconButton(iconPrev, row.icon*0.85, white.Alpha(0.85), "上一首").Key("an-prev").OnClick(a.controlPrev)
-			playButton(pl.Playing, row.icon*1.15, white).Key("an-play").OnClick(pl.TogglePlay)
-			iconButton(iconNext, row.icon*0.85, white.Alpha(0.85), "下一首").Key("an-next").OnClick(a.controlNext)
+			iconButton(iconPrev, icon*0.85, white.Alpha(0.85), "上一首").Key("an-prev").OnClick(a.controlPrev)
+			playButton(pl.Playing, icon*1.15, white).Key("an-play").OnClick(pl.TogglePlay)
+			iconButton(iconNext, icon*0.85, white.Alpha(0.85), "下一首").Key("an-next").OnClick(a.controlNext)
 		})
 		calmed := now(calm)
 		ui.Effect(func() { transport.PassThrough(npCalmFade(calmed()) > 0.5) })
 		// Where it is: a bar to seek on, between the times painted on the
-		// card.
-		ui.Box().Key("an-progress").Style(style.Position(style.Absolute), style.Left(row.barLeft), style.Top(S(anInfoY+262-8)), style.Width(row.barW), style.Height(S(16))).Children(func() {
+		// card, in the middle of its box, as the buttons are of theirs.
+		ui.Box().Key("an-progress").Style(style.Position(style.Absolute), style.Left(timeX+timeW), style.Top(S(anInfoY+262-8)), style.Width(rowEnd-timeX-2*timeW), style.Height(S(16)), style.Justify(style.Center)).Children(func() {
 			a.scrubber(&a.anScrub, just(white.Alpha(0.2)), accent, just(style.Transparent), S(3)).Key("an-scrub")
 		})
 		// The analysis.
