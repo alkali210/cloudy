@@ -53,23 +53,20 @@ func (a *app) queueRows(look queueLook, rowH, coverSize float32) {
 		ui.Row().Style(s.Height(36), s.Shrink(0), s.PaddingX(10), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string {
 				q := queue()
-				base := fmt.Sprintf("共 %d 首 · 接下来 %d 首", len(q.order), len(q.order)-max(q.at, 0)-1)
+				base := fmt.Sprintf("共 %d 首，接下来 %d 首", len(q.order), len(q.order)-max(q.at, 0)-1)
 				if a.inMultiTogether() {
 					switch {
 					case a.currentSkipVote().biz != "":
 						if a.together.mvoted == a.together.mcur.BizID {
-							return base + " · 已投票"
+							return base + "，已投票"
 						}
-						if a.togetherMultiCanTop() {
-							return base + " · 可顶歌 · 可投票切歌"
-						}
-						return base + " · 可投票切歌"
+						return base
 					case a.togetherMultiIsHost():
-						return base + " · 房主"
+						return base + "，房主"
 					case a.togetherMultiCanTop():
-						return base + " · 可顶歌"
+						return base
 					default:
-						return base + " · 仅房主可切歌"
+						return base + "，仅房主可切歌"
 					}
 				}
 				return base
