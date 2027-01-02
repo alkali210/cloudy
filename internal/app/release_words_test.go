@@ -80,7 +80,7 @@ func TestReleaseHidesPlugins(t *testing.T) {
 		a.login.open, a.login.pick = true, music.NetEase
 		a.redraw()
 		settle(tt)
-		if tt.HasText(moreToCome) != release || tt.HasText("添加插件…") == release {
+		if tt.HasText(moreToCome) != release || tt.HasText("添加插件") == release {
 			t.Errorf("%s: the login window: %q", version, tt.Texts())
 		}
 		if release {
@@ -216,8 +216,8 @@ func TestForkReleaseShowsPlugins(t *testing.T) {
 	a.login.open, a.login.pick = true, music.NetEase
 	a.redraw()
 	settle(tt)
-	if !tt.HasText("添加插件…") {
-		t.Errorf("login window hides 添加插件…: %q", tt.Texts())
+	if !tt.HasText("添加插件") {
+		t.Errorf("login window hides 添加插件: %q", tt.Texts())
 	}
 	a.login.open = false
 

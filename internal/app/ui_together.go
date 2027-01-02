@@ -122,7 +122,7 @@ func (a *app) togetherStartView(ink paneInk) {
 		})
 		by(func() bool { return t.pasting }, func(pasting bool) {
 			if !pasting {
-				a.menuRow(menuAction{label: "粘贴链接加入…", icon: iconClipboard}, false, true, ink).OnClick(func() { t.pasting = true })
+				a.menuRow(menuAction{label: "粘贴链接加入", icon: iconClipboard}, false, true, ink).OnClick(func() { t.pasting = true })
 				return
 			}
 			ui.Row().Style(s.Height(36), s.Margin(4, 0, 0, 0), s.Padding(0, 4, 0, 14), s.Gap(6), s.Radius(999),
@@ -550,7 +550,7 @@ func (a *app) roomQueueView(ink paneInk, tick func() int) {
 				if link := strings.TrimPrefix(a.togetherLink(false), "https://"); link != "" {
 					return link
 				}
-				return "获取邀请链接中…"
+				return "正在获取邀请链接…"
 			})).
 				Style(s.FontSize(12), s.TextColor(ink.muted), s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true))
 			settingAction(ink, pal.accent, "复制", nil, false, false).OnClick(a.togetherCopyLink)

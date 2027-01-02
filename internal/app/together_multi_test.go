@@ -1003,17 +1003,17 @@ func TestTogetherMultiOnlySourceCapabilities(t *testing.T) {
 		t.Fatal("multi-only predicates did not match")
 	}
 
-	// Song menu includes 一起听….
+	// Song menu includes 一起听.
 	foundMenu := false
 	for _, group := range a.songActions(&tr, music.Ref{}) {
 		for _, act := range group {
-			if act.label == "一起听…" {
+			if act.label == "一起听" {
 				foundMenu = true
 			}
 		}
 	}
 	if !foundMenu {
-		t.Fatal("songActions omitted 一起听… for multi-only source")
+		t.Fatal("songActions omitted 一起听 for multi-only source")
 	}
 
 	// Automation needs accept multi-only account source for all together actions.

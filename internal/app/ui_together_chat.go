@@ -274,7 +274,7 @@ func (a *app) roomChatComposer(ink paneInk, pad float32, shown func() bool) {
 	ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(8), s.Margin(4, pad, 8, pad)).Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.PaddingX(14), s.Gap(6),
 			s.Radius(999), s.Align(s.Center), s.Background(ink.hover)).Children(func() {
-			input := ui.TextInputBase(a.typed(func() *string { return &c.draft })).Placeholder("和大家聊聊…")
+			input := ui.TextInputBase(a.typed(func() *string { return &c.draft })).Placeholder("和大家聊聊")
 			input.OnSubmit(send)
 			input.Label("输入房间消息").Style(s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.TextColor(ink.text))
 			n := now(func() int { return utf8.RuneCountInString(strings.TrimSpace(c.draft)) })
