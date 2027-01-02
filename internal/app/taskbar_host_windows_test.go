@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -112,5 +113,89 @@ func TestTbAttachDetachesThreadInput(t *testing.T) {
 	}
 	if stillAttached, _, _ := procAttachThreadInputTb.Call(childTid, parent.tid, 0); stillAttached != 0 {
 		t.Fatal("tbAttach left child thread input attached to parent thread")
+	}
+}
+
+// When an auto-hide taskbar retracts and later slides back into view, the
+// scanner must not publish an off-screen layout or a transient StartButton-less
+// scan that would briefly flash the lyrics to the opposite side before settling.
+func TestTbScannerKeepsLayoutAcrossAutoHideRetract(t *testing.T) {
+	mon := tbRect{L: 0, T: 0, R: 1920, B: 1080}
+	shownBar := tbRect{L: 0, T: 1032, R: 1920, B: 1080}
+	retractedBar := tbRect{L: 0, T: 1078, R: 1920, B: 1126}
+
+	curBar := shownBar
+	curTaskbar := uintptr(100)
+	curTime := time.Date(2027, 1, 2, 11, 0, 0, 0, time.UTC)
+	var dirty time.Time
+
+	leftLayout := tbLayout{
+		ok:      true,
+		win11:   true,
+		taskbar: curTaskbar,
+		bar:     shownBar,
+		dpi:     96,
+		left:    tbRect{L: 12, T: 1032, R: 680, B: 1080},
+		right:   tbRect{L: 1200, T: 1032, R: 1620, B: 1080},
+	}
+	transientLayout := tbLayout{
+		ok:      true,
+		win11:   false,
+		taskbar: curTaskbar,
+		bar:     shownBar,
+		dpi:     96,
+		right:   tbRect{L: 1200, T: 1032, R: 1620, B: 1080},
+	}
+	settledLayout := leftLayout
+	settledLayout.left = tbRect{L: 12, T: 1032, R: 640, B: 1080}
+
+	nextScan := leftLayout
+	scans := 0
+	var got []tbLayout
+
+	st := tbScanState{
+		bar:     func() (tbRect, uintptr) { return curBar, curTaskbar },
+		visible: func(bar tbRect, taskbar uintptr) bool { return taskbar != 0 && tbBarVisible(bar, mon) },
+		scan: func() tbLayout {
+			scans++
+			return nextScan
+		},
+		got:   func(l tbLayout) { got = append(got, l) },
+		dirty: &dirty,
+		now:   func() time.Time { return curTime },
+	}
+
+	// Initial visible scan publishes the configured left-side layout.
+	st.look()
+	if len(got) != 1 || !got[0].same(leftLayout) {
+		t.Fatalf("initial got = %d layouts, want leftLayout", len(got))
+	}
+
+	// Auto-hide taskbar retracts off-screen: tick and wake must keep the
+	// previous layout and skip UIA scans until the bar is visible again.
+	curBar = retractedBar
+	nextScan = transientLayout
+	st.tick()
+	st.look()
+	if len(got) != 1 || scans != 1 {
+		t.Fatalf("while retracted: got=%d scans=%d, want 1 and 1", len(got), scans)
+	}
+
+	// Taskbar slides back onto the monitor, but the first UIA scan misses
+	// StartButton: keep the previous layout and schedule a dirty retry instead
+	// of briefly moving the lyrics to the tray side.
+	curBar = shownBar
+	st.tick()
+	if len(got) != 1 || scans != 2 || dirty.IsZero() {
+		t.Fatalf("on transient reopen: got=%d scans=%d dirty=%v, want 1, 2, non-zero", len(got), scans, dirty)
+	}
+
+	// After the settle window, the dirty retry rescans and publishes the
+	// settled Windows 11 layout without ever emitting the tray-only fallback.
+	nextScan = settledLayout
+	curTime = curTime.Add(400 * time.Millisecond)
+	st.tick()
+	if len(got) != 2 || !got[1].same(settledLayout) || !dirty.IsZero() {
+		t.Fatalf("after settle: got=%d lastWin11=%v dirty=%v, want 2, true, zero", len(got), got[len(got)-1].win11, dirty)
 	}
 }
