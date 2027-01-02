@@ -166,7 +166,7 @@ func (a *app) memberAvatarButton(u music.User, size float32, bg s.Color, tip str
 		name = "用户 " + u.ID
 	}
 	if tip == "" {
-		tip = "进入 " + name + " 的主页"
+		tip = name
 	}
 	b := ui.ButtonBase().FocusRing(false).Label("查看 "+name+" 的主页").Tooltip(tip).
 		Style(square(size), s.Radius(999), s.Shrink(0), centered, s.Hover(s.Opacity(0.86)), a.pressTo(0.94), turnCard).
@@ -199,7 +199,7 @@ func (a *app) togetherFriends(ink paneInk, collapsible bool) {
 			})
 			ui.For(filtered, func(u music.User) string { return u.ID }, func(u music.User) {
 				ui.Row().Style(s.Height(44), s.Shrink(0), s.Padding(0, 10, 0, 10), s.Gap(10), s.Radius(14), s.Align(s.Center)).Children(func() {
-					a.memberAvatarButton(u, 28, ink.hover, u.Name+" · 点击进入主页")
+					a.memberAvatarButton(u, 28, ink.hover, u.Name)
 					ui.Text(u.Name).Style(s.FontSize(13), s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true))
 					type at struct{ inRoom, done, busy bool }
 					by(func() at { return at{a.togetherMultiInRoom(u.ID), t.invited[u.ID], t.busy != ""} }, func(is at) {
@@ -279,7 +279,7 @@ func (a *app) togetherSeats(ink paneInk, joined bool) {
 				return u
 			}, func(other music.User) {
 				if other.ID != "" {
-					a.memberAvatarButton(other, 46, ink.hover, a.togetherPartnerName()+" · 点击进入主页")
+					a.memberAvatarButton(other, 46, ink.hover, a.togetherPartnerName())
 				} else {
 					a.avatar(a.partnerImage, 46, ink.hover)
 				}
@@ -371,7 +371,7 @@ func (a *app) togetherMultiSeats(ink paneInk) {
 			}
 			for _, u := range visible.peers[:visible.shown] {
 				ui.Box().Style(square(45), s.Radius(999), s.Margin(0, 0, 0, -11), s.BorderWidth(1.5), s.BorderColor(ink.line), centered, s.Shrink(0)).Children(func() {
-					a.memberAvatarButton(u, 42, ink.hover, u.Name+" · 点击进入主页")
+					a.memberAvatarButton(u, 42, ink.hover, u.Name)
 				})
 			}
 			if extra := visible.extra; extra > 0 {
@@ -463,7 +463,7 @@ func (a *app) roomMembersView(ink paneInk) {
 			isSelf := a.profile != nil && u.ID == a.profile.ID
 			ui.Row().Style(s.Height(48), s.Shrink(0), s.Padding(0, 6, 0, 10), s.Gap(10), s.Radius(14), s.Align(s.Center),
 				s.Hover(s.Background(ink.hover)), turnColors).Children(func() {
-				a.memberAvatarButton(u, 32, ink.hover, name+" · 点击进入主页")
+				a.memberAvatarButton(u, 32, ink.hover, name)
 				ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(name).Style(s.FontSize(13), s.FontWeight(500), s.Shrink(1), s.MinWidth(0), s.SingleLine(true))
 					if isHost {
@@ -649,9 +649,6 @@ func (a *app) roomQueueView(ink paneInk, tick func() int) {
 				}
 				if a.currentSkipVote().biz != "" {
 					return "票数达标后自动切歌"
-				}
-				if a.togetherMultiCanTop() {
-					return "可顶歌 · 仅房主可切歌"
 				}
 				return "仅房主可切歌"
 			})).Style(s.FontSize(11.5), s.TextColor(ink.muted))
