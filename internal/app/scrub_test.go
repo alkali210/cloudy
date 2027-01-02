@@ -63,33 +63,31 @@ func TestScrubSeeksOnRelease(t *testing.T) {
 // The progress bar's glide spring approaches its target monotonically from
 // either direction with zero overshoot and stays within [0, 1].
 func TestScrubFollowArrivesWithoutOvershoot(t *testing.T) {
-	for _, omega := range []float32{scrubFullOmega, scrubLiteOmega} {
-		// Forward jump.
-		x, v := float32(0.1), float32(0)
-		prev := x
-		for range 120 {
-			x, v = scrubFollow(x, v, 0.85, 0, omega, 1.0/120)
-			if x < prev-1e-6 || x > 0.85+1e-5 {
-				t.Fatalf("omega=%v forward: x=%v prev=%v, want monotonic in [0.1, 0.85]", omega, x, prev)
-			}
-			prev = x
+	// Forward jump.
+	x, v := float32(0.1), float32(0)
+	prev := x
+	for range 120 {
+		x, v = scrubFollow(x, v, 0.85, 0, 1.0/120)
+		if x < prev-1e-6 || x > 0.85+1e-5 {
+			t.Fatalf("forward: x=%v prev=%v, want monotonic in [0.1, 0.85]", x, prev)
 		}
-		if abs32(x-0.85) > 0.001 {
-			t.Fatalf("omega=%v forward: after 1s x=%v, want 0.85", omega, x)
-		}
-		// Backward jump (e.g. track switch back to 0).
-		x, v = 0.9, 0
 		prev = x
-		for range 120 {
-			x, v = scrubFollow(x, v, 0, 0, omega, 1.0/120)
-			if x > prev+1e-6 || x < 0 {
-				t.Fatalf("omega=%v backward: x=%v prev=%v, want monotonic in [0, 0.9]", omega, x, prev)
-			}
-			prev = x
+	}
+	if abs32(x-0.85) > 0.001 {
+		t.Fatalf("forward: after 1s x=%v, want 0.85", x)
+	}
+	// Backward jump (e.g. track switch back to 0).
+	x, v = 0.9, 0
+	prev = x
+	for range 120 {
+		x, v = scrubFollow(x, v, 0, 0, 1.0/120)
+		if x > prev+1e-6 || x < 0 {
+			t.Fatalf("backward: x=%v prev=%v, want monotonic in [0, 0.9]", x, prev)
 		}
-		if x > 0.001 {
-			t.Fatalf("omega=%v backward: after 1s x=%v, want 0", omega, x)
-		}
+		prev = x
+	}
+	if x > 0.001 {
+		t.Fatalf("backward: after 1s x=%v, want 0", x)
 	}
 }
 
@@ -144,7 +142,6 @@ func TestScrubSeekGlidesSmoothlyAndSettles(t *testing.T) {
 		motion     string
 	}{
 		{name: "bar-full", nowPlaying: false, motion: "full"},
-		{name: "bar-lite", nowPlaying: false, motion: "lite"},
 		{name: "np-full", nowPlaying: true, motion: "full"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,14 +202,15 @@ func TestScrubSeekGlidesSmoothlyAndSettles(t *testing.T) {
 	}
 }
 
-// With motion turned off or system ReduceMotion enabled, seeking jumps
+// With motion lite, off or reduced by the system, seeking jumps
 // immediately with no gliding and no extra animation frames.
-func TestScrubMotionOffJumpsDirectly(t *testing.T) {
+func TestScrubReducedMotionJumpsDirectly(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		motion string
 		reduce bool
 	}{
+		{name: "setting-lite", motion: "lite"},
 		{name: "setting-off", motion: "off", reduce: false},
 		{name: "reduce-motion", motion: "full", reduce: true},
 	} {
@@ -239,7 +237,7 @@ func TestScrubMotionOffJumpsDirectly(t *testing.T) {
 			}
 			tt.Advance(16 * time.Millisecond)
 			if tt.FrameRequested() {
-				t.Fatal("motionOff progress bar requested extra animation frame")
+				t.Fatal("progress bar requested extra animation frame")
 			}
 		})
 	}
@@ -375,6 +373,74 @@ func TestScrubTrackSwitchGlidesAndUnmountsCleanly(t *testing.T) {
 	}
 	if !sawMount {
 		t.Fatal("reopened Now Playing never painted npScrub")
+	}
+}
+
+// Closing Now Playing used to land on the position from before it opened.
+func TestScrubBarTakesOverCurrentPosition(t *testing.T) {
+	a := playerBarLayoutApp()
+	a.settings.Motion = "full"
+	tt := ui.NewTester(a.view, 1280, 780)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	a.nowPlaying = true
+	a.redraw()
+	tt.Advance(time.Second)
+	a.pl.Seek(210 * time.Second)
+	a.redraw()
+	tt.Advance(time.Second)
+	a.nowPlaying = false
+	a.redraw()
+	for range 60 {
+		tt.Frame()
+		if a.npAt() == 0 {
+			if got := a.barScrub.shown; abs32(got-210.0/249) > 0.001 || a.barScrub.gliding {
+				t.Fatalf("landed at %.3f, want %.3f without a second glide", got, 210.0/249)
+			}
+			return
+		}
+	}
+	t.Fatal("Now Playing did not close")
+}
+
+// A short track held at a seek used to keep requesting frames even in power saver.
+func TestScrubStalledSeekStopsGliding(t *testing.T) {
+	a := playerBarLayoutApp()
+	a.settings.Motion = "full"
+	a.settings.PowerSaver = true
+	a.settings.BarSpin, a.settings.Smoke = false, false
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Duration: 10000})})
+	a.pl.Hold(time.Second)
+	tt := ui.NewTester(a.view, 1800, 780)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	a.pl.Hold(5 * time.Second)
+	a.redraw()
+	for range 120 {
+		tt.Frame()
+	}
+	if a.barScrub.gliding || abs32(a.barScrub.shown-0.5) > 0.0001 || tt.FrameRequested() {
+		t.Fatalf("stalled at %.5f, gliding=%t, frame requested=%t", a.barScrub.shown, a.barScrub.gliding, tt.FrameRequested())
+	}
+}
+
+// Seeking again during a glide used to carry the head past its new target.
+func TestScrubInterruptedSeek(t *testing.T) {
+	for _, target := range []float32{0.67, 0.4} {
+		x, v := float32(0.1), float32(0)
+		for range 6 {
+			x, v = scrubFollow(x, v, 0.9, 0, 1.0/60)
+		}
+		for range 60 {
+			prev := x
+			x, v = scrubFollow(x, v, target, 0, 1.0/60)
+			if x < min(prev, target)-1e-6 || x > max(prev, target)+1e-6 {
+				t.Fatalf("second seek to %.2f went from %.4f to %.4f", target, prev, x)
+			}
+		}
+		if abs32(x-target) > 1e-5 {
+			t.Fatalf("settled at %.4f, want %.2f", x, target)
+		}
 	}
 }
 
