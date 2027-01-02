@@ -178,11 +178,12 @@ type Player struct {
 	armed      *armed        // the end of the track playing, set to fade out
 	tail       *tail         // the track before, fading out under this one
 
-	lyrics       []lyrics.Line
-	lyricsLoaded bool
-	lyricsFailed bool        // none came, as the source could not be reached
-	lyricsGen    int         // counts loads of the lyrics, to drop what an old one gives
-	lyricsWait   *lyricsLoad // the load showLyrics waits on
+	lyrics         []lyrics.Line
+	lyricsLoaded   bool
+	lyricsFailed   bool        // none came, as the source could not be reached
+	lyricsRevision uint64      // counts changes to the lyrics that actually came
+	lyricsGen      int         // counts loads of the lyrics, to drop what an old one gives
+	lyricsWait     *lyricsLoad // the load showLyrics waits on
 
 	// pending holds a seek asked for while the track loads.
 	pending time.Duration
@@ -356,7 +357,7 @@ func (p *Player) ended() {
 			p.SongStopped()
 		}
 		// The next song waits, paused, for play to start it.
-		if at := p.nextPosition(); at >= 0 && p.repeat != RepeatOne {
+		if at := p.nextPosition(); at >= 0 && p.repeat != RepeatOne && !(at == 0 && p.repeat == RepeatOff) {
 			p.loadSkipping(at, 0, false, 0, 1)
 			return
 		}
@@ -692,6 +693,10 @@ func (p *Player) Repeat() RepeatMode { return p.repeat }
 
 // Lyrics returns the current track's lyrics, and whether they have loaded.
 func (p *Player) Lyrics() ([]lyrics.Line, bool) { return p.lyrics, p.lyricsLoaded }
+
+// LyricsRevision identifies the current lyrics within this player. A load
+// can give two revisions: timed lines, then the words timed individually.
+func (p *Player) LyricsRevision() uint64 { return p.lyricsRevision }
 
 // LyricsFailed reports whether what plays has no lyrics shown as they could
 // not be fetched, not as it has none.
@@ -1269,11 +1274,15 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 	}
 	p.at = at
 	t := p.queue[p.order[at]]
+	// Keep the current result across a retry, replay or change of
+	// quality. Even a preload may return the very same lyrics.
+	if p.track == nil || p.track.Key() != t.Key() {
+		p.lyrics, p.lyricsLoaded, p.lyricsFailed = nil, false, false
+	}
 	p.track = &t
 	p.loading, p.playing, p.err = true, play, ""
 	p.skippedUnplayable = skipped > 0
 	p.awaiting = false
-	p.lyrics, p.lyricsLoaded, p.lyricsFailed = nil, false, false
 	p.pending = from
 	p.announce(&t, nil)
 	p.refill()
@@ -1421,7 +1430,6 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 	audio.SetRate(shaped.SampleRate())
 	dk.st = p.stretcher
 	p.deck, p.armed = dk, nil
-	p.out = audio.NewPlayer(dk)
 	// Coming in under the one before, its deck brings it in on the frame
 	// planned; from its middle, as a session picked up again, it fades
 	// in, as it does with no song to come in under.
@@ -1430,9 +1438,20 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 	if crossIn <= 0 {
 		cw = nil
 	}
-	if cw != nil && cw.stems != nil {
-		p.layer.use(cw.stems)
+	var start time.Duration
+	if p.pending > 0 {
+		start = p.heard(p.pending)
 	}
+	if cw != nil {
+		// Shaped before the audio player has it, which decodes ahead at
+		// once: what it read unshaped would be heard at full volume, and
+		// the fade start after it.
+		if cw.stems != nil {
+			p.layer.use(cw.stems)
+		}
+		dk.comeIn(dk.frame(start), dk.frames(crossIn), cw.join)
+	}
+	p.out = audio.NewPlayer(dk)
 	level := 1.0
 	if (p.pending > 0 || crossIn > 0) && cw == nil {
 		level = 0
@@ -1446,14 +1465,9 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 	out.OnEnd(func() {
 		p.post(func() { p.outEnded(gen, out, checked) })
 	})
-	var start time.Duration
 	if p.pending > 0 {
-		start = p.heard(p.pending)
 		p.out.Seek(start)
 		p.pending = 0
-	}
-	if cw != nil {
-		dk.comeIn(dk.frame(start), dk.frames(crossIn), cw.join)
 	}
 	if p.playing {
 		if cw != nil {
@@ -1733,10 +1747,6 @@ func (p *Player) cloudSong() bool {
 	return p.track != nil && p.track.HasBadge(music.BadgeCloud)
 }
 
-// Requality loads what plays again from where it is, playing or paused as
-// it is, for the level Quality returns now to take at once rather than
-// from the next track on (#60). Its lyrics stay as they are meanwhile. A
-// song played from a file has one level: it plays on.
 // RefreshCover fetches the cover of what plays again, at CoverSize, and
 // shows the system that one.
 func (p *Player) RefreshCover() {
@@ -1757,13 +1767,13 @@ func (p *Player) RefreshCover() {
 	}()
 }
 
+// Requality loads what plays again from where it is, playing or paused as
+// it is, for the level Quality returns now to take at once rather than
+// from the next track on (#60). Its lyrics stay as they are meanwhile. A
+// song played from a file has one level: it plays on.
 func (p *Player) Requality() {
 	if p.track == nil || p.track.LocalPath != "" || p.at < 0 || p.at >= len(p.order) {
 		return
 	}
-	lines, loaded := p.lyrics, p.lyricsLoaded
 	p.loadAttempt(p.at, 0, p.playing, p.Position(), 1, 0)
-	if loaded && p.track != nil {
-		p.lyrics, p.lyricsLoaded = lines, true
-	}
 }

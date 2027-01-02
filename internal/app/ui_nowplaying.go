@@ -1252,23 +1252,24 @@ func (st *linesStyle) place(mid float32) (at s.Transform, light float32) {
 	return at, light
 }
 
-// lyricLineMenu copies the line that was pressed, even if playback moves
-// on or the translation is hidden.
+// lyricLineMenu copies the line pressed with the secondary button, l, which
+// it stays at though the song goes on, with its translation if it has one,
+// shown or not (#995).
 func (a *app) lyricLineMenu(el ui.Element, l lyrics.Line) {
 	if strings.TrimSpace(l.Text) == "" {
 		return
 	}
 	a.contextMenu(el, true, func() [][]menuAction {
-		copyLine := func(text string) {
-			if copyText(text) != nil {
-				a.say("lyrics", "歌词复制失败，请稍后再试")
-			}
+		copies := func(label, text string) menuAction {
+			return menuAction{label: label, icon: iconCopy, do: func() {
+				if copyText(text) != nil {
+					a.say("lyrics", "歌词复制失败，请稍后再试")
+				}
+			}}
 		}
-		items := []menuAction{{label: "复制原文", icon: iconCopy, do: func() { copyLine(l.Text) }}}
+		items := []menuAction{copies("复制原文", l.Text)}
 		if strings.TrimSpace(l.Translation) != "" {
-			items = append(items, menuAction{label: "复制原文和翻译", icon: iconCopy, do: func() {
-				copyLine(l.Text + "\n" + l.Translation)
-			}})
+			items = append(items, copies("复制原文和翻译", l.Text+"\n"+l.Translation))
 		}
 		return [][]menuAction{items}
 	}, nil)
@@ -1280,7 +1281,7 @@ type timedLines struct {
 	pos    func() time.Duration
 	cur    func([]lyrics.Line, time.Duration) int // the line sung then, -1 before the first
 	seek   func(time.Duration)                    // to a line clicked
-	menu   func(ui.Element, lyrics.Line)
+	menu   func(ui.Element, lyrics.Line)          // a line's, if any
 	style  func(pane ui.Rect) linesStyle
 	hidden func() bool
 	calm   func() float32 // Now Playing calmness, if shown there
@@ -1353,24 +1354,18 @@ func (a *app) timedLines(t timedLines) ui.Element {
 	g := newLyricGlide()
 	var column, content ui.Element
 	rows := map[int]ui.Element{}
-	// Scrolling a menu's source dismisses the menu. Keep the pressed line
-	// in place and legible until the listener has made their choice.
-	menuSource := ui.NewMemo(now(func() ui.Element {
+	// A menu closes as what it was opened for scrolls away: the lines stay
+	// where they are while one of theirs shows.
+	held := ui.NewMemo(now(func() bool {
 		if a.menu.open {
-			return a.menu.source
-		}
-		return ui.Element{}
-	}))
-	held := ui.NewMemo(func() int {
-		if el := menuSource.Get(); el.Valid() {
-			for i, row := range rows {
-				if row == el {
-					return i
+			for _, row := range rows {
+				if a.menuHeld(row) {
+					return true
 				}
 			}
 		}
-		return -1
-	})
+		return false
+	}))
 	resized := ui.NewSignal(0)
 	laid := ui.NewMemo(func() *linesLaid {
 		resized.Get()
@@ -1423,7 +1418,7 @@ func (a *app) timedLines(t timedLines) ui.Element {
 		if len(l.mid) == 0 || st.view <= 0 {
 			return // not laid out yet
 		}
-		if held.Peek() >= 0 || g.holding(hovered.Peek()) {
+		if held.Peek() || g.holding(hovered.Peek()) {
 			return
 		}
 		// Bring the line sung to the center of the arc, or a third of the way
@@ -1536,7 +1531,7 @@ func (a *app) timedLines(t timedLines) ui.Element {
 							})
 						}
 					}
-					line := a.timedLine(r.i, r.line, r.next, at.Get, held.Get, st, func() (s.Transform, float32, float32) {
+					line := a.timedLine(r.i, r.line, r.next, at.Get, st, func() (s.Transform, float32, float32) {
 						st, l := st(), laid.Get()
 						if r.i >= len(l.mid) {
 							at, light := st.place(-1e4) // not laid out yet
@@ -1563,7 +1558,7 @@ func (a *app) timedLines(t timedLines) ui.Element {
 		at   sungAt
 		st   linesStyle
 		laid *linesLaid
-		held int
+		held bool
 	}
 	// The layout too: the comments drawer narrows and widens the pane, the
 	// lines wrap again, and the offset kept would show lines not sung yet
@@ -1572,7 +1567,7 @@ func (a *app) timedLines(t timedLines) ui.Element {
 		// The dots coming push the lines under them down: those that set off
 		// up later went further down first, and then back up.
 		dots := to.at.dots >= 0 || from.at.dots >= 0
-		aim(to.at != from.at && !dots && to.st == from.st && to.laid == from.laid && to.held == from.held)
+		aim(to.at != from.at && !dots && to.st == from.st && to.laid == from.laid)
 	})
 	return scroll
 }
@@ -1580,7 +1575,7 @@ func (a *app) timedLines(t timedLines) ui.Element {
 // timedLine is line i of timed lines, l, the one after beginning at next, 0
 // for none: at is where they are, and place where it shows, how much of it,
 // and how far it is held back.
-func (a *app) timedLine(i int, l lyrics.Line, next time.Duration, at func() sungAt, held func() int, style func() linesStyle, place func() (s.Transform, float32, float32)) ui.Element {
+func (a *app) timedLine(i int, l lyrics.Line, next time.Duration, at func() sungAt, style func() linesStyle, place func() (s.Transform, float32, float32)) ui.Element {
 	// Through a break the line before is sung: the dots stand
 	// for the one to come.
 	on := func() bool { at := at(); return at.cur == i && at.dots < 0 }
@@ -1591,8 +1586,8 @@ func (a *app) timedLine(i int, l lyrics.Line, next time.Duration, at func() sung
 		return s.Start
 	}
 	line := ui.ButtonBase().FocusRing(false).Label(l.Text)
-	over := hovering(line)
-	hovered := func() bool { return over.Get() || held() == i }
+	over, held := hovering(line), ui.NewMemo(now(func() bool { return a.menuHeld(line) }))
+	hovered := func() bool { return over.Get() || held.Get() }
 	// The line sung stands up out of the rest (#354): they are
 	// drawn smaller, it at its size, 1.25 times theirs,
 	// so that it wraps where it is laid out. On the drum the

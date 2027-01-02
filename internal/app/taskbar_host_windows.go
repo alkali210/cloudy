@@ -77,17 +77,16 @@ func tbAttach(hwnd, taskbar uintptr) bool {
 	return true
 }
 
-// tbDetachInput undoes the thread-input attachment that cross-thread
-// SetParent creates between the app's UI thread and explorer's taskbar
-// thread. Keeping them attached makes Shell_TrayWnd and the main window
-// share one active-window queue, which breaks toggling minimize on
-// consecutive clicks of the app's taskbar button.
+// tbDetachInput takes the lyrics' thread off the taskbar's again: SetParent
+// across threads has the two share one input queue, and with it one active
+// window, and the taskbar then took a click on Cloudy's button, pressed again
+// and again, for one on a window that isn't in front, and didn't minimize it
+// (#989).
 func tbDetachInput(hwnd, taskbar uintptr) {
-	var ownPid, barPid uint32
-	ownTid, _, _ := procWindowProcessTb.Call(hwnd, uintptr(unsafe.Pointer(&ownPid)))
-	barTid, _, _ := procWindowProcessTb.Call(taskbar, uintptr(unsafe.Pointer(&barPid)))
-	if ownTid != 0 && barTid != 0 && ownTid != barTid {
-		procAttachThreadInputTb.Call(ownTid, barTid, 0)
+	own, _, _ := procWindowProcessTb.Call(hwnd, 0)
+	bar, _, _ := procWindowProcessTb.Call(taskbar, 0)
+	if own != 0 && bar != 0 && own != bar {
+		procAttachThreadInputTb.Call(own, bar, 0)
 	}
 }
 
@@ -182,32 +181,9 @@ func (s *tbScanner) run(got func(tbLayout)) {
 	var lastBar tbRect
 	var lastTaskbar uintptr
 	var lastLook time.Time
-	var retracted bool
 	look := func() {
-		bar, taskbar := tbBar()
-		if taskbar != 0 && !tbVisible(bar, taskbar) {
-			// Auto-hide taskbar retracted or mid-slide, or hidden under a
-			// fullscreen window: keep the last valid layout so reopening
-			// reveals the child window at once in its configured place.
-			retracted = true
-			lastLook = time.Now()
-			return
-		}
 		l := u.scan()
 		lastLook = time.Now()
-		if l.taskbar != 0 && !tbVisible(l.bar, l.taskbar) {
-			retracted = true
-			return
-		}
-		retracted = false
-		if tbKeepPrevious(last, l) {
-			// UIA transiently missed StartButton while the taskbar settled:
-			// keep the previous layout and retry shortly.
-			if tbDirty.IsZero() {
-				tbDirty = time.Now()
-			}
-			return
-		}
 		if !l.same(last) {
 			last = l
 			got(l)
@@ -234,13 +210,8 @@ func (s *tbScanner) run(got func(tbLayout)) {
 			// The taskbar moved, came back as explorer restarted, or a
 			// window settled in: look again. Else now and then.
 			bar, taskbar := tbBar()
-			if taskbar != 0 && !tbVisible(bar, taskbar) {
-				retracted = true
-				lastBar, lastTaskbar = bar, taskbar
-				break
-			}
 			switch {
-			case retracted || bar != lastBar || taskbar != lastTaskbar:
+			case bar != lastBar || taskbar != lastTaskbar:
 				lastBar, lastTaskbar = bar, taskbar
 				look()
 			case !tbDirty.IsZero() && time.Since(tbDirty) > 300*time.Millisecond:
@@ -294,38 +265,6 @@ func tbBar() (tbRect, uintptr) {
 		procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r)))
 	}
 	return r, h
-}
-
-// tbMonitor returns the rectangle of the monitor holding taskbar.
-func tbMonitor(taskbar uintptr) tbRect {
-	if taskbar == 0 {
-		return tbRect{}
-	}
-	mon, _, _ := procMonitorFromWindowDesk.Call(taskbar, 2 /* MONITOR_DEFAULTTONEAREST */)
-	if mon == 0 {
-		return tbRect{}
-	}
-	var mi struct {
-		size      uint32
-		mon, work tbRect
-		flags     uint32
-	}
-	mi.size = uint32(unsafe.Sizeof(mi))
-	if r, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r == 0 {
-		return tbRect{}
-	}
-	return mi.mon
-}
-
-// tbVisible reports whether taskbar is visible and fully on its monitor.
-func tbVisible(bar tbRect, taskbar uintptr) bool {
-	if taskbar == 0 {
-		return false
-	}
-	if v, _, _ := procIsWindowVisible.Call(taskbar); v == 0 {
-		return false
-	}
-	return tbBarVisible(bar, tbMonitor(taskbar))
 }
 
 // tbAutomation asks UI Automation about the taskbar, by vtable.
