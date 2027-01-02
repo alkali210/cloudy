@@ -177,19 +177,15 @@ func (s *tbScanner) run(got func(tbLayout)) {
 	tick, _, _ := procSetTimerTb.Call(0, 0, 400, 0)
 	close(s.ready)
 
-	var last tbLayout
-	var lastBar tbRect
-	var lastTaskbar uintptr
-	var lastLook time.Time
-	look := func() {
-		l := u.scan()
-		lastLook = time.Now()
-		if !l.same(last) {
-			last = l
-			got(l)
-		}
+	st := tbScanState{
+		bar:     tbBar,
+		visible: tbVisible,
+		scan:    u.scan,
+		got:     got,
+		dirty:   &tbDirty,
+		now:     time.Now,
 	}
-	look()
+	st.look()
 	var m struct {
 		hwnd    uintptr
 		message uint32
@@ -205,26 +201,84 @@ func (s *tbScanner) run(got func(tbLayout)) {
 		}
 		switch {
 		case m.message == tbWake:
-			look()
+			st.look()
 		case m.message == 0x0113 /* WM_TIMER */ && m.hwnd == 0:
 			// The taskbar moved, came back as explorer restarted, or a
 			// window settled in: look again. Else now and then.
-			bar, taskbar := tbBar()
-			switch {
-			case bar != lastBar || taskbar != lastTaskbar:
-				lastBar, lastTaskbar = bar, taskbar
-				look()
-			case !tbDirty.IsZero() && time.Since(tbDirty) > 300*time.Millisecond:
-				tbDirty = time.Time{}
-				look()
-			case time.Since(lastLook) > 10*time.Second:
-				look()
-			}
+			st.tick()
 		default:
 			procDispatchMsgTb.Call(uintptr(unsafe.Pointer(&m)))
 		}
 	}
 	procKillTimerTb.Call(0, tick)
+}
+
+// tbScanState tracks the last valid taskbar layout so an auto-hide taskbar
+// retracting or sliding back into view does not briefly push the lyrics to
+// the wrong side before the taskbar settles.
+type tbScanState struct {
+	last        tbLayout
+	lastBar     tbRect
+	lastTaskbar uintptr
+	lastLook    time.Time
+	retracted   bool
+
+	bar     func() (tbRect, uintptr)
+	visible func(tbRect, uintptr) bool
+	scan    func() tbLayout
+	got     func(tbLayout)
+	dirty   *time.Time
+	now     func() time.Time
+}
+
+func (st *tbScanState) look() {
+	bar, taskbar := st.bar()
+	if taskbar != 0 && !st.visible(bar, taskbar) {
+		// Auto-hide taskbar retracted or mid-slide, or hidden under a
+		// fullscreen window: keep the last valid layout so reopening
+		// reveals the child window at once in its configured place.
+		st.retracted = true
+		st.lastLook = st.now()
+		return
+	}
+	l := st.scan()
+	st.lastLook = st.now()
+	if l.taskbar != 0 && !st.visible(l.bar, l.taskbar) {
+		st.retracted = true
+		return
+	}
+	st.retracted = false
+	if tbKeepPrevious(st.last, l) {
+		// UIA transiently missed StartButton while the taskbar settled:
+		// keep the previous layout and retry shortly.
+		if st.dirty.IsZero() {
+			*st.dirty = st.now()
+		}
+		return
+	}
+	if !l.same(st.last) {
+		st.last = l
+		st.got(l)
+	}
+}
+
+func (st *tbScanState) tick() {
+	bar, taskbar := st.bar()
+	if taskbar != 0 && !st.visible(bar, taskbar) {
+		st.retracted = true
+		st.lastBar, st.lastTaskbar = bar, taskbar
+		return
+	}
+	switch {
+	case st.retracted || bar != st.lastBar || taskbar != st.lastTaskbar:
+		st.lastBar, st.lastTaskbar = bar, taskbar
+		st.look()
+	case !st.dirty.IsZero() && st.now().Sub(*st.dirty) > 300*time.Millisecond:
+		*st.dirty = time.Time{}
+		st.look()
+	case st.now().Sub(st.lastLook) > 10*time.Second:
+		st.look()
+	}
 }
 
 // tbButtonWindow reports whether hwnd may have a button on the taskbar: a
@@ -265,6 +319,38 @@ func tbBar() (tbRect, uintptr) {
 		procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r)))
 	}
 	return r, h
+}
+
+// tbMonitor returns the rectangle of the monitor holding taskbar.
+func tbMonitor(taskbar uintptr) tbRect {
+	if taskbar == 0 {
+		return tbRect{}
+	}
+	mon, _, _ := procMonitorFromWindowDesk.Call(taskbar, 2 /* MONITOR_DEFAULTTONEAREST */)
+	if mon == 0 {
+		return tbRect{}
+	}
+	var mi struct {
+		size      uint32
+		mon, work tbRect
+		flags     uint32
+	}
+	mi.size = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return tbRect{}
+	}
+	return mi.mon
+}
+
+// tbVisible reports whether taskbar is visible and fully on its monitor.
+func tbVisible(bar tbRect, taskbar uintptr) bool {
+	if taskbar == 0 {
+		return false
+	}
+	if v, _, _ := procIsWindowVisible.Call(taskbar); v == 0 {
+		return false
+	}
+	return tbBarVisible(bar, tbMonitor(taskbar))
 }
 
 // tbAutomation asks UI Automation about the taskbar, by vtable.
