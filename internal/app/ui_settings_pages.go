@@ -276,13 +276,7 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 	slider := func(label string, v *float64, on func() bool) {
 		k.sub(label, "", on, func() { a.settingSlider(label, v, 0.5, true, k.ink) })
 	}
-	k.lead("", func() {
-		if !k.probe && !k.searching {
-			when(a.previewPinned, func() {
-				// Its place, kept, while it stays at the top of the view.
-				ui.Box().Style(style.Height(previewHeight)).Draw(func(p *ui.Painter, r ui.Rect) { a.placePreview(r) })
-			}, func() { a.nowPlayingPreview(false) })
-		}
+	controls := func() {
 		k.block("背景 动态背景 静态 封面化开 封面流动 烟雾 光斑 极光 星空 深海 波纹 月夜 丝绸 隐现 像素 封面色", func() {
 			bar := ui.Column()
 			redrawn(bar, func() { _, _ = s.Fog, s.FogStyle })
@@ -334,7 +328,23 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 			})
 			a.latentSettings(k, s.Fog && scene.latent)
 		})
-	})
+	}
+	if k.probe || k.searching {
+		k.lead("", controls)
+	} else {
+		// Keep the card fill below the preview so it never bleeds behind the
+		// preview's rounded corners while scrolling or pinned.
+		ui.Box().Style(style.Height(14))
+		when(a.previewStuck, func() {
+			// Its place, kept, while it stays at the top of the view.
+			ui.Box().Style(style.Height(previewHeight)).Draw(func(p *ui.Painter, r ui.Rect) { a.placePreview(r) })
+		}, func() { a.nowPlayingPreview(false) })
+		wasRadius, wasRows := k.radius, k.rows
+		k.radius, k.rows = mainRadius, 0
+		fill := now(func() style.Color { v, _ := k.a.cardColors(); return v })
+		ui.Column().Style(style.Background(fill), style.Radius(0, 0, mainRadius, mainRadius)).Children(controls)
+		k.radius, k.rows = wasRadius, wasRows
+	}
 	k.group("效果", func() {
 		k.row("微光", "当前歌词、进度条与音量带一层柔光", func() {
 			effect("np-light", "播放页微光", &s.NpLight)
@@ -825,81 +835,31 @@ func (a *app) nowPlayingPreview(pinned bool) {
 		} else if !fog {
 			backdrop.cover = coverPictureOf(a.npArt)
 		}
-		height, radius := float32(previewHeight), float32(0)
+		morph := func() float32 { return 0 }
+		detach := func() float32 { return 0 }
 		if pinned {
-			height, radius = pinnedHeight, 20
+			morph = now(a.previewMorph)
+			detach = now(a.previewDetach)
 		}
-		box := ui.Box().Style(style.Height(height)).Style(style.TextColor(white)).Label("播放页预览")
+		height := func() float32 { return lerp(previewHeight, pinnedHeight, morph()) }
+		bottomRadius := func() float32 { return mainRadius * smoothstep01(detach()) }
+		box := ui.Box().Style(
+			style.Height(height),
+			style.TextColor(white),
+			style.Overflow(style.Clip),
+			style.Dynamic(func() style.Attr {
+				br := bottomRadius()
+				return style.Radius(mainRadius, mainRadius, br, br)
+			}),
+			style.Shadow(func() style.BoxShadow {
+				d := smoothstep01(detach())
+				if d <= 0.005 {
+					return style.BoxShadow{}
+				}
+				return style.BoxShadow{Y: 8, Blur: 24, Spread: -6, Color: style.RGBA(0, 0, 0, 0.28*d)}
+			}),
+		).Label("播放页预览")
 		hot := hovering(box)
-		box.Draw(func(p *ui.Painter, r ui.Rect) {
-			if !pinned {
-				a.placePreview(r)
-			}
-			w, h := int(r.W), int(r.H)
-			if w < 2 || h < 2 {
-				return
-			}
-			// Without a GPU, a small still picture of the scene, as Now
-			// Playing's own backdrop is.
-			backdrop, still := backdrop, still
-			if (fog || backdrop.back != "") && !p.Accelerated() {
-				div := cpuSceneDiv(r.W)
-				w, h = int(r.W/div)+1, int(r.H/div)+1
-				backdrop.moving, still = false, true
-			}
-			if pv.canvas == nil || pv.w != w || pv.h != h {
-				pv.canvas, pv.w, pv.h = ui.NewCanvas(w, h), w, h
-				pv.at = time.Time{}
-			}
-			now := p.Now()
-			if pv.start.IsZero() {
-				pv.start = now
-			}
-			drift := float32(now.Sub(pv.start).Seconds())
-			if still {
-				drift = 6.4
-			}
-			if pv.at.IsZero() || backdrop != pv.shown || backdrop.moving && now.Sub(pv.at) >= backdropFrame-2*time.Millisecond {
-				pv.at, pv.shown = now, backdrop
-				pv.canvas.Draw(p, func(cp *ui.Painter) {
-					b := ui.Rect{W: float32(w), H: float32(h)}
-					if backdrop.back != "" {
-						t := float32(coverStill)
-						if backdrop.moving {
-							t += drift * 0.6
-						}
-						drawCover(cp, b, backdrop.cover, tint, t)
-						return
-					}
-					if !fog {
-						drawBackdrop(cp, b, a.npArt, tint)
-						return
-					}
-					if scene.latent {
-						drawLatent(cp, b, tint, latentPicture(drift, 0.3, backdrop.tune))
-						return
-					}
-					var drops, leaves []float32
-					if scene.drops {
-						drops = previewDrops(drift)
-					}
-					if scene.over != nil {
-						leaves = demoLeaves(drift)
-					}
-					drawSceneDrops(cp, b, id, tint, drift, 0.3, drops, leaves, nil)
-					drawSceneOver(cp, b, id, tint, drift, 0.3, 1, drops, leaves)
-				})
-			}
-			paint := func() { p.Image(pv.canvas.Bitmap(), r, ui.Cover) }
-			if pinned {
-				p.Clip(r, radius, paint)
-			} else {
-				clipTop(p, r, mainRadius, paint)
-			}
-			if backdrop.moving {
-				p.RepaintAfter(backdropFrame)
-			}
-		})
 		// The bar under it, as the glow and the smoke are set.
 		bar := func() {
 			el := ui.Box().Style(style.Height(12))
@@ -914,27 +874,12 @@ func (a *app) nowPlayingPreview(pinned bool) {
 		}
 		name := now(func() string { n, _, _ := a.sampleSong(); return n })
 		artist := now(func() string { _, by, _ := a.sampleSong(); return by })
-		box.Children(func() {
-			if pinned {
-				ui.Row().Style(style.Position(style.Absolute)).Style(style.Top(0)).Style(style.Left(0)).Style(style.Right(0)).Style(style.Bottom(0)).Style(style.Padding(0, 36)).Style(style.Gap(32)).Style(style.Align(style.Center)).Children(func() {
-					ui.Column().Style(style.Width(132)).Style(style.Shrink(0)).Style(style.Gap(10)).Children(func() {
-						a.sampleCover(104, 14).Style(style.Shadow(style.BoxShadow{Y: 10, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}))
-						bar()
-					})
-					a.previewLines(18).Style(style.Grow(1)).Style(style.Shrink(1))
-				})
-				return
+		controlsRow := func(bottom style.Attr, fade func() float32) {
+			row := ui.Row().Style(style.Position(style.Absolute), style.Left(52), style.Right(52), bottom, style.Height(32), style.Align(style.Center))
+			if fade != nil {
+				row.Style(ui.LiveOpacity(fade))
 			}
-			ui.Column().Style(style.Position(style.Absolute)).Style(style.Left(52)).Style(style.Top(32)).Style(style.Width(170)).Children(func() {
-				a.sampleCover(140, 14).Style(style.Shadow(style.BoxShadow{Y: 14, Blur: 34, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}))
-				ui.Text(name).Style(style.FontSize(16)).Style(style.FontWeight(700)).Style(style.SingleLine(true)).Style(style.Margin(11, 0, 0, 0))
-				ui.Text(artist).Style(style.FontSize(12.5)).Style(style.TextColor(white.Alpha(0.8))).Style(style.SingleLine(true))
-			})
-			ui.Column().Style(style.Position(style.Absolute)).Style(style.Left(258)).Style(style.Right(20)).Style(style.Top(20)).Style(style.Height(200)).Style(style.Justify(style.Center)).Children(func() { a.previewLines(25) })
-			ui.Column().Style(style.Position(style.Absolute), style.Left(52), style.Right(52), style.Bottom(50)).Children(bar)
-			// Hidden while the pointer is away, as Now Playing's are, all but
-			// the play key.
-			ui.Row().Style(style.Position(style.Absolute)).Style(style.Left(52)).Style(style.Right(52)).Style(style.Bottom(10)).Style(style.Height(32)).Style(style.Align(style.Center)).Children(func() {
+			row.Children(func() {
 				icon := func(svg *ui.SVG, size float32, stays bool) {
 					el := ui.Icon(svg).Style(style.Width(size), style.Height(size)).Style(style.Shrink(0))
 					if !stays {
@@ -950,6 +895,183 @@ func (a *app) nowPlayingPreview(pinned bool) {
 				icon(iconNext, 20, false)
 				ui.Spacer()
 				icon(iconVolume, 19, false)
+			})
+		}
+		fullLayer := func(fade func() float32) {
+			layer := ui.Box().Style(fills)
+			if fade != nil {
+				layer.Style(ui.LiveOpacity(fade))
+			}
+			layer.Children(func() {
+				ui.Column().Style(style.Position(style.Absolute), style.Left(52), style.Top(32), style.Width(170)).Children(func() {
+					a.sampleCover(140, 14).Style(style.Shadow(style.BoxShadow{Y: 14, Blur: 34, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}))
+					ui.Text(name).Style(style.FontSize(16), style.FontWeight(700), style.SingleLine(true), style.Margin(11, 0, 0, 0))
+					ui.Text(artist).Style(style.FontSize(12.5), style.TextColor(white.Alpha(0.8)), style.SingleLine(true))
+				})
+				ui.Column().Style(style.Position(style.Absolute), style.Left(258), style.Right(20), style.Top(20), style.Height(200), style.Justify(style.Center)).Children(func() { a.previewLines(25) })
+				ui.Column().Style(style.Position(style.Absolute), style.Left(52), style.Right(52), style.Top(234)).Children(bar)
+				// Hidden while the pointer is away, as Now Playing's are, all but
+				// the play key.
+				controlsRow(style.Top(254), nil)
+			})
+		}
+		compactLayer := func(fade func() float32) {
+			row := ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Height(pinnedHeight), style.Padding(0, 36), style.Gap(32), style.Align(style.Center))
+			if fade != nil {
+				row.Style(ui.LiveOpacity(fade))
+			}
+			row.Children(func() {
+				ui.Column().Style(style.Width(132), style.Shrink(0), style.Gap(10)).Children(func() {
+					a.sampleCover(104, 14).Style(style.Shadow(style.BoxShadow{Y: 10, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}))
+					bar()
+				})
+				a.previewLines(18).Style(style.Grow(1), style.Shrink(1))
+			})
+		}
+		morphLayer := func() {
+			// Cover glides and scales from (52, 32, 140) to (36, 29, 104).
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(52), style.Top(32),
+				style.Origin(0, 0),
+				ui.LivePose(func() style.Transform {
+					p := morph()
+					return style.Transform{
+						X:     (36 - 52) * p,
+						Y:     (29 - 32) * p,
+						Scale: lerp(1, 104.0/140.0, p),
+					}
+				}),
+			).Children(func() {
+				a.sampleCover(140, 14).Style(style.Shadow(style.BoxShadow{Y: 14, Blur: 34, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}))
+			})
+			// Title and artist dissolve cleanly before the rising progress bar reaches them.
+			ui.Column().Style(
+				style.Position(style.Absolute), style.Left(52), style.Top(183), style.Width(170),
+				ui.LiveOpacity(func() float32 { return 1 - smoothstep(0, 0.28, morph()) }),
+				ui.LivePose(func() style.Transform { return style.Transform{Y: -8 * clamp01(morph()/0.28)} }),
+			).Children(func() {
+				ui.Text(name).Style(style.FontSize(16), style.FontWeight(700), style.SingleLine(true))
+				ui.Text(artist).Style(style.FontSize(12.5), style.TextColor(white.Alpha(0.8)), style.SingleLine(true))
+			})
+			// Lyrics glide and scale from (258, centerY=120, size=25) to (200, centerY=92, size=18).
+			ui.Column().Style(
+				style.Position(style.Absolute), style.Left(258), style.Right(20), style.Top(20), style.Height(200),
+				style.Justify(style.Center),
+				style.Origin(0, 0.5),
+				ui.LivePose(func() style.Transform {
+					p := morph()
+					return style.Transform{
+						X:     (200 - 258) * p,
+						Y:     (92 - 120) * p,
+						Scale: lerp(1, 18.0/25.0, p),
+					}
+				}),
+			).Children(func() { a.previewLines(25) })
+			// Progress bar pulls in horizontally under the cover before rising
+			// into place so it never grazes the bottom lyric line mid-morph.
+			barEl := ui.Box().Style(fills).PassThrough(true)
+			redrawn(barEl, func() { _, _, _ = s.NpLight, s.GlowLevel, s.Smoke; morph() })
+			barEl.Draw(func(p *ui.Painter, r ui.Rect) {
+				glow := float32(0)
+				if s.NpLight {
+					glow = float32(0.35 + 0.65*s.GlowLevel)
+				}
+				m := morph()
+				tx := smoothstep(0.05, 0.65, m)
+				ty := smoothstep(0.18, 0.95, m)
+				x0 := lerp(52, 36, tx)
+				x1 := lerp(r.W-52, 36+132, tx)
+				y := lerp(234, 143, ty)
+				drawPreviewBar(p, ui.Rect{X: r.X + x0, Y: r.Y + y, W: max(x1-x0, 0), H: 12}, glow, s.Smoke)
+			})
+			// Bottom transport icons dissolve early so they never collide with the rising edge.
+			controlsRow(style.Top(254), func() float32 { return 1 - smoothstep(0, 0.22, morph()) })
+		}
+		box.Children(func() {
+			// Draw the backdrop as a child so box's Overflow(Clip) clips it
+			// with box's live per-corner radii [20, 20, br, br]. Keep the
+			// offscreen canvas at full previewHeight so shrinking while
+			// scrolling never reallocates or re-runs backdrop shaders.
+			bg := ui.Box().Style(fills).PassThrough(true)
+			bg.Draw(func(p *ui.Painter, r ui.Rect) {
+				if !pinned {
+					a.placePreview(r)
+				}
+				canvasH := max(r.H, float32(previewHeight))
+				w, h := int(r.W), int(canvasH)
+				if w < 2 || int(r.H) < 2 {
+					return
+				}
+				// Without a GPU, a small still picture of the scene, as Now
+				// Playing's own backdrop is.
+				backdrop, still := backdrop, still
+				if (fog || backdrop.back != "") && !p.Accelerated() {
+					div := cpuSceneDiv(r.W)
+					w, h = int(r.W/div)+1, int(canvasH/div)+1
+					backdrop.moving, still = false, true
+				}
+				if pv.canvas == nil || pv.w != w || pv.h != h {
+					pv.canvas, pv.w, pv.h = ui.NewCanvas(w, h), w, h
+					pv.at = time.Time{}
+				}
+				now := p.Now()
+				if pv.start.IsZero() {
+					pv.start = now
+				}
+				drift := float32(now.Sub(pv.start).Seconds())
+				if still {
+					drift = 6.4
+				}
+				if pv.at.IsZero() || backdrop != pv.shown || backdrop.moving && now.Sub(pv.at) >= backdropFrame-2*time.Millisecond {
+					pv.at, pv.shown = now, backdrop
+					pv.canvas.Draw(p, func(cp *ui.Painter) {
+						b := ui.Rect{W: float32(w), H: float32(h)}
+						if backdrop.back != "" {
+							t := float32(coverStill)
+							if backdrop.moving {
+								t += drift * 0.6
+							}
+							drawCover(cp, b, backdrop.cover, tint, t)
+							return
+						}
+						if !fog {
+							drawBackdrop(cp, b, a.npArt, tint)
+							return
+						}
+						if scene.latent {
+							drawLatent(cp, b, tint, latentPicture(drift, 0.3, backdrop.tune))
+							return
+						}
+						var drops, leaves []float32
+						if scene.drops {
+							drops = previewDrops(drift)
+						}
+						if scene.over != nil {
+							leaves = demoLeaves(drift)
+						}
+						drawSceneDrops(cp, b, id, tint, drift, 0.3, drops, leaves, nil)
+						drawSceneOver(cp, b, id, tint, drift, 0.3, 1, drops, leaves)
+					})
+				}
+				p.Image(pv.canvas.Bitmap(), r, ui.Cover)
+				if backdrop.moving {
+					p.RepaintAfter(backdropFrame)
+				}
+			})
+			if !pinned {
+				fullLayer(nil)
+				return
+			}
+			by(func() int { return a.motion }, func(mode int) {
+				switch mode {
+				case motionOff:
+					compactLayer(nil)
+				case motionLite:
+					fullLayer(func() float32 { return 1 - smoothstep(0, 0.55, morph()) })
+					compactLayer(func() float32 { return smoothstep(0.20, 0.85, morph()) })
+				default:
+					morphLayer()
+				}
 			})
 		})
 	})
@@ -1055,11 +1177,13 @@ func (a *app) latentRows(k *settingsKit, t *latentTune, shown bool) {
 	})
 }
 
-// previewHeight is the height of Now Playing in small, and pinnedHeight
-// that of it at the top of the view.
+// previewHeight is the height of Now Playing in small, pinnedHeight that
+// of it compact at the top of the view, and previewDetachSpan how many DIPs
+// past the pin threshold its bottom corners take to round and lift.
 const (
-	previewHeight = 296
-	pinnedHeight  = 184
+	previewHeight     = 296
+	pinnedHeight      = 184
+	previewDetachSpan = 28
 )
 
 // placePreview notes where the preview, at r, stands in its page.
@@ -1079,4 +1203,67 @@ func (a *app) previewPinned() bool {
 	y := v.scroll[settingsNowPlaying].Y()
 	return v.tab == settingsNowPlaying && !v.searching() && v.preview.placed &&
 		y > v.preview.top+previewHeight-pinnedHeight
+}
+
+// previewStuck reports whether the preview is held at the top of 播放页:
+// as soon as it reaches the top when motion is on (morphing into its
+// compact form as it scrolls), or once fully pinned when motion is off.
+func (a *app) previewStuck() bool {
+	v := &a.settingsView
+	y := v.scroll[settingsNowPlaying].Y()
+	if v.tab != settingsNowPlaying || v.searching() || !v.preview.placed {
+		return false
+	}
+	if a.motion == motionOff {
+		return y > v.preview.top+previewHeight-pinnedHeight
+	}
+	return y > v.preview.top
+}
+
+// previewMorph is how far the sticky preview has morphed from full (0)
+// to compact (1) as 播放页 scrolls past its top.
+func (a *app) previewMorph() float32 {
+	v := &a.settingsView
+	y := v.scroll[settingsNowPlaying].Y()
+	if v.tab != settingsNowPlaying || v.searching() || !v.preview.placed {
+		return 0
+	}
+	if a.motion == motionOff {
+		return b2f(y > v.preview.top+previewHeight-pinnedHeight)
+	}
+	return clamp01((y - v.preview.top) / (previewHeight - pinnedHeight))
+}
+
+// previewDetach is how far the compact preview has detached from the
+// backdrop cards underneath it (0 attached, 1 floating with rounded bottom
+// corners and shadow).
+func (a *app) previewDetach() float32 {
+	v := &a.settingsView
+	y := v.scroll[settingsNowPlaying].Y()
+	if v.tab != settingsNowPlaying || v.searching() || !v.preview.placed {
+		return 0
+	}
+	pinY := v.preview.top + previewHeight - pinnedHeight
+	if a.motion == motionOff {
+		return b2f(y > pinY)
+	}
+	return clamp01((y - pinY) / previewDetachSpan)
+}
+
+// previewCardHeight is the sticky preview's current height in DIPs.
+func (a *app) previewCardHeight() float32 {
+	return lerp(previewHeight, pinnedHeight, a.previewMorph())
+}
+
+// previewBodyClip cuts scrolled settings below the sticky preview's top
+// rounded corners so no card passing behind it peeks out around them.
+func (a *app) previewBodyClip() style.Inset {
+	v := &a.settingsView
+	y := v.scroll[settingsNowPlaying].Y()
+	if !a.previewStuck() {
+		return style.Inset{}
+	}
+	// page has top padding 4 on 播放页; body sits at 4 - y from viewTop,
+	// so mainRadius below viewTop is y - 4 + mainRadius in body coordinates.
+	return style.Inset{Top: max(0, y-4+mainRadius), Right: -24, Bottom: -24, Left: -24}
 }
