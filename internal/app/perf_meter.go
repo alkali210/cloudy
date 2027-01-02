@@ -167,7 +167,13 @@ func (m *perfMeter) frame(f ui.FrameTiming) {
 	if m.capFPS > 0 {
 		capPeriod := time.Duration(float64(time.Second) / float64(m.capFPS))
 		every = max(every, capPeriod)
-		gap = max(gap, capPeriod+4*time.Millisecond)
+		// At 60 FPS on 144 Hz, frames alternate between two and three
+		// refreshes apart. Allow the longer interval before adding slack.
+		longest := capPeriod
+		if hz := float64(m.refresh); hz > float64(m.capFPS) {
+			longest = time.Duration(math.Ceil(hz/float64(m.capFPS)) * float64(time.Second) / hz)
+		}
+		gap = max(gap, longest+4*time.Millisecond)
 	}
 	if d := f.Start.Sub(m.last); d >= gap && d < perfPause {
 		m.cur.apart++

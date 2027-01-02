@@ -48,6 +48,7 @@ type framePacer struct {
 
 	hasFrame  bool
 	forceNext bool
+	resume    bool // a deferred frame lost its timer while hidden
 	closed    bool
 
 	lastFrame time.Time
@@ -125,13 +126,22 @@ func (p *framePacer) event(ev platform.SurfaceEvent) bool {
 			p.cancelTimer()
 		case platform.SurfaceShown:
 			p.forceNext = true
+			wake := p.resume || p.pending
+			p.resume = false
 			p.cancelTimer()
+			if wake && !p.closed {
+				p.conn.Surface.RequestFrame()
+			}
 		case platform.SurfaceHidden:
+			// MyGo still counts this frame as requested. It never saw
+			// the deferred event, so it won't ask again on show.
+			p.resume = p.resume || p.pending
 			p.cancelTimer()
 		}
 		return p.orig(ev)
 	}
 
+	p.resume = false
 	fps := p.fps()
 	now := p.now()
 	if p.closed || fps <= 0 || !p.hasFrame || p.forceNext {

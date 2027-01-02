@@ -121,3 +121,26 @@ func TestPerfMeterRespectsMaxFPSCap(t *testing.T) {
 		t.Fatalf("perfReport missing 帧率限制（30 FPS）:\n%s", got)
 	}
 }
+
+// At 60 FPS on 144 Hz the regular three-refresh gaps used to count as stalls.
+func TestPerfMeterCappedRefreshGaps(t *testing.T) {
+	m, at := newTestMeter()
+	m.refresh, m.capFPS = 144, 60
+	for i := range 60 {
+		// Round each target to its nearest display refresh.
+		tick := (i*144 + 30) / 60
+		m.frame(ui.FrameTiming{Start: at.Add(time.Duration(tick) * time.Second / 144), Total: 4 * time.Millisecond})
+	}
+	m.tick(perfSample{at: at.Add(time.Second), gpu: 95}, ui.GraphicsMemory{}, "", perfJumped{})
+	if m.full.verdict != perfSmooth {
+		t.Fatalf("normal cadence counted %d slow frames", m.full.slow)
+	}
+	// Four refreshes per frame really does fall behind the cap.
+	for i := range 36 {
+		m.frame(ui.FrameTiming{Start: at.Add(time.Second + time.Duration(i)*time.Second/36), Total: 4 * time.Millisecond})
+	}
+	m.tick(perfSample{at: at.Add(2 * time.Second), gpu: 95}, ui.GraphicsMemory{}, "", perfJumped{})
+	if m.full.verdict != perfJanky {
+		t.Fatal("missed repeated four-refresh gaps under GPU load")
+	}
+}

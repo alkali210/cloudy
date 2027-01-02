@@ -215,3 +215,46 @@ func TestFramePacerImmediatePathsAndCleanup(t *testing.T) {
 		t.Fatalf("stopped pacer still called RequestFrame (%d -> %d)", reqsBefore, surf.requests)
 	}
 }
+
+// Hiding a window used to lose the only wake for a frame MyGo still expected.
+func TestFramePacerResumeAfterHide(t *testing.T) {
+	clk := &fakeClock{now: time.Unix(3000, 0)}
+	surf := &fakePacerSurface{hz: 120}
+	conn := &surface.Conn{Surface: surf, Post: func(fn func()) { fn() }}
+	draws := 0
+	p := newFramePacer(conn, func(ev platform.SurfaceEvent) bool {
+		if ev.Kind == platform.SurfaceFrame {
+			draws++
+		}
+		return false
+	})
+	p.fps = func() int { return 30 }
+	p.now, p.afterFunc = clk.Now, clk.After
+	send := func(kind platform.SurfaceEventKind) { p.event(platform.SurfaceEvent{Kind: kind}) }
+	send(platform.SurfaceFrame)
+	clk.now = clk.now.Add(8 * time.Millisecond)
+	send(platform.SurfaceFrame)
+	if draws != 1 {
+		t.Fatal("expected the second frame to wait")
+	}
+	send(platform.SurfaceHidden)
+	send(platform.SurfaceHidden)
+	clk.now = clk.now.Add(time.Second)
+	clk.fireDue()
+	if surf.requests != 0 {
+		t.Fatal("timer woke a hidden window")
+	}
+	send(platform.SurfaceShown)
+	if surf.requests != 1 {
+		t.Fatalf("show requested %d frames, want one", surf.requests)
+	}
+	send(platform.SurfaceFrame)
+	if draws != 2 {
+		t.Fatal("the deferred frame did not draw on show")
+	}
+	send(platform.SurfaceHidden)
+	send(platform.SurfaceShown)
+	if surf.requests != 1 {
+		t.Fatal("show woke an idle window")
+	}
+}
