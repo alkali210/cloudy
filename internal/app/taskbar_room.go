@@ -40,6 +40,14 @@ type tbLayout struct {
 	left, right tbRect
 }
 
+// barDip returns the taskbar's height in DIPs, or 0 if no valid layout is known.
+func (l tbLayout) barDip() float32 {
+	if l.ok && l.bar.h() > 0 {
+		return float32(l.bar.h()) * 96 / float32(max(l.dpi, 96))
+	}
+	return 0
+}
+
 // same reports whether nothing changed since the look that found o.
 func (l tbLayout) same(o tbLayout) bool {
 	return l.ok == o.ok && l.taskbar == o.taskbar && l.bar == o.bar && l.dpi == o.dpi &&

@@ -1,6 +1,13 @@
 package app
 
 import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -248,6 +255,249 @@ func TestTaskbarLyricsInk(t *testing.T) {
 			if got := light(); got != c.want {
 				t.Errorf("a dark taskbar %v, ink %q: light words %v, want %v", dark, c.ink, got, c.want)
 			}
+		}
+	}
+}
+
+// Narrow Windows 11 taskbars scale cover, lyrics and hover buttons so neither
+// the second line nor the controls clip at the bottom (#1017), while standard
+// 48-DIP taskbars keep their original dimensions unchanged.
+func TestTaskbarLyricsNarrowHeights(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	std := a.tbMetricsFor(48)
+	wantStd := tbMetrics{
+		cover:     tbCover,
+		gap:       tbGap,
+		pad:       tbPad,
+		mainSize:  tbMainSize,
+		subSize:   tbSubSize,
+		lineGap:   tbLineGap,
+		showSub:   true,
+		button:    tbButton,
+		icon:      tbIcon,
+		playIcon:  tbPlayIcon,
+		buttonGap: tbButtonGap,
+	}
+	if std != wantStd {
+		t.Fatalf("48-DIP metrics = %+v, want unchanged standard %+v", std, wantStd)
+	}
+
+	const (
+		mainText = "晚风吹过长安街 Night"
+		subText  = "周深 / 繁星乐团 gjp"
+	)
+	checkHeight := func(t *testing.T, barH float32, dpi int, withLayout bool) {
+		t.Helper()
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{
+			Name:     mainText,
+			Artists:  []music.Artist{{Name: subText}},
+			Duration: 200000,
+		})})
+		if withLayout {
+			pxH := tbPx(barH, dpi)
+			bar := tbRect{0, 1440 - pxH, 2560, 1440}
+			gap := tbRect{tbPx(16, dpi), bar.T, tbPx(500, dpi), bar.B}
+			a.tb.layout = tbLayout{
+				ok:    true,
+				win11: true,
+				dpi:   dpi,
+				bar:   bar,
+				gaps:  []tbRect{gap},
+				left:  gap,
+				right: gap,
+			}
+		}
+		m := a.tbMetricsFor(barH)
+		t.Logf("barH=%.0f dpi=%d layout=%v -> metrics=%+v", barH, dpi, withLayout, m)
+
+		tt := ui.NewTester(a.tbView, tbMaxW, barH)
+		defer tt.Close()
+		tt.Advance(time.Second)
+		tt.Frame()
+
+		const eps = 0.5
+		checkBounds := func(name string, r ui.Rect) {
+			t.Helper()
+			if r.H <= 0 || r.W <= 0 {
+				t.Errorf("barH=%.0f %s has empty bounds %+v", barH, name, r)
+				return
+			}
+			if r.Y < -eps || r.Y+r.H > barH+eps {
+				t.Errorf("barH=%.0f %s clipped: bounds=%+v outside [0, %.1f]", barH, name, r, barH)
+			}
+		}
+
+		cover, ok := tt.AccessByRole(ui.RoleButton, "打开 Cloudy")
+		if !ok {
+			t.Fatalf("barH=%.0f: missing cover button", barH)
+		}
+		checkBounds("cover", cover.Bounds)
+
+		mainRect, ok := tt.Find(mainText)
+		if !ok {
+			t.Fatalf("barH=%.0f: missing main text %q in %q", barH, mainText, tt.Texts())
+		}
+		checkBounds("main", mainRect)
+		t.Logf("barH=%.0f main=%+v", barH, mainRect)
+
+		if m.showSub {
+			subRect, ok := tt.Find(subText)
+			if !ok {
+				t.Fatalf("barH=%.0f: expected sub text %q in %q", barH, subText, tt.Texts())
+			}
+			checkBounds("sub", subRect)
+			if subRect.Y < mainRect.Y+mainRect.H-eps {
+				t.Errorf("barH=%.0f: sub %+v overlaps main %+v", barH, subRect, mainRect)
+			}
+			t.Logf("barH=%.0f sub=%+v", barH, subRect)
+		} else if tt.HasText(subText) {
+			t.Errorf("barH=%.0f: expected sub text hidden when showSub=false", barH)
+		}
+
+		if err := tt.Hover("打开 Cloudy"); err != nil {
+			t.Fatalf("barH=%.0f: hover cover: %v", barH, err)
+		}
+		tt.Advance(time.Second)
+		tt.Frame()
+		for _, label := range []string{"喜欢", "上一首", "播放/暂停", "下一首"} {
+			btn, ok := tt.AccessByRole(ui.RoleButton, label)
+			if !ok {
+				t.Fatalf("barH=%.0f: missing hover button %q", barH, label)
+			}
+			checkBounds("button:"+label, btn.Bounds)
+		}
+	}
+
+	cases := []struct {
+		name       string
+		barH       float32
+		dpi        int
+		withLayout bool
+	}{
+		{"48dip-100pct", 48, 96, true},
+		{"40dip-125pct", 40, 120, true},
+		{"36dip-150pct", 36, 144, true},
+		{"32dip-150pct", 32, 144, true},
+		{"32dip-100pct-nolayout", 32, 96, false},
+		{"28dip-100pct", 28, 96, true},
+		{"24dip-ultranarrow", 24, 96, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			checkHeight(t, c.barH, c.dpi, c.withLayout)
+		})
+	}
+
+	// Changing the taskbar height in tbLayout invalidates tbWidth cache and
+	// updates cover size on the live view.
+	t.Run("dynamic-height-change", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{
+			Name:     mainText,
+			Artists:  []music.Artist{{Name: subText}},
+			Duration: 200000,
+		})})
+		setBar := func(barH float32, dpi int) {
+			pxH := tbPx(barH, dpi)
+			bar := tbRect{0, 1440 - pxH, 2560, 1440}
+			gap := tbRect{tbPx(16, dpi), bar.T, tbPx(600, dpi), bar.B}
+			a.tb.layout = tbLayout{ok: true, win11: true, dpi: dpi, bar: bar, gaps: []tbRect{gap}, left: gap, right: gap}
+		}
+		setBar(48, 144)
+		tt := ui.NewTester(a.tbView, tbMaxW, 48)
+		defer tt.Close()
+		tt.Advance(time.Second)
+		w48 := a.tb.want
+		c48, ok := tt.AccessByRole(ui.RoleButton, "打开 Cloudy")
+		if !ok {
+			t.Fatal("missing cover at 48 DIP")
+		}
+
+		setBar(32, 144)
+		a.tb.live.changed()
+		tt.Advance(time.Second)
+		tt.Frame()
+		w32 := a.tb.want
+		c32, ok := tt.AccessByRole(ui.RoleButton, "打开 Cloudy")
+		if !ok {
+			t.Fatal("missing cover at 32 DIP")
+		}
+		if c32.Bounds.H >= c48.Bounds.H {
+			t.Errorf("cover height did not shrink from 48 to 32 DIP: %.1f -> %.1f", c48.Bounds.H, c32.Bounds.H)
+		}
+		if w32 >= w48 {
+			t.Errorf("tbWidth did not remeasure smaller from 48 to 32 DIP: %.1f -> %.1f", w48, w32)
+		}
+	})
+}
+
+// With NM_FRAMES set, saves screenshots of the taskbar lyrics at standard and
+// narrow taskbar heights (resting and hovered, dark and light taskbar).
+func TestTaskbarLyricsNarrowFrames(t *testing.T) {
+	dir := os.Getenv("NM_FRAMES")
+	if dir == "" {
+		t.Skip("set NM_FRAMES to save taskbar lyrics screenshots")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string, src *image.RGBA, bg color.RGBA) {
+		t.Helper()
+		dst := image.NewRGBA(src.Bounds())
+		draw.Draw(dst, dst.Bounds(), &image.Uniform{bg}, image.Point{}, draw.Src)
+		draw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, draw.Over)
+		f, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const (
+		mainText = "晚风吹过长安街 Night Wind"
+		subText  = "周深 / 繁星乐团 — 繁华落尽"
+	)
+	for _, barH := range []float32{48, 40, 36, 32, 28} {
+		for _, dark := range []bool{true, false} {
+			theme := "light"
+			bg := color.RGBA{243, 243, 243, 255}
+			if dark {
+				theme = "dark"
+				bg = color.RGBA{32, 32, 32, 255}
+			}
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.thumbDark = dark
+			a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{
+				Name:     mainText,
+				Artists:  []music.Artist{{Name: subText}},
+				Duration: 200000,
+			})})
+			pxH := tbPx(barH, 144)
+			bar := tbRect{0, 1440 - pxH, 2560, 1440}
+			gap := tbRect{tbPx(8, 144), bar.T, tbPx(420, 144), bar.B}
+			a.tb.layout = tbLayout{ok: true, win11: true, dpi: 144, bar: bar, gaps: []tbRect{gap}, left: gap, right: gap}
+
+			tt := ui.NewTester(a.tbView, tbMaxW, barH)
+			tt.Advance(time.Second)
+			tt.Frame()
+			save(fmt.Sprintf("tb_%02d_%s_rest", int(barH), theme), tt.Image(), bg)
+
+			if err := tt.Hover("打开 Cloudy"); err != nil {
+				tt.Close()
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			tt.Frame()
+			save(fmt.Sprintf("tb_%02d_%s_hover", int(barH), theme), tt.Image(), bg)
+			tt.Close()
 		}
 	}
 }
