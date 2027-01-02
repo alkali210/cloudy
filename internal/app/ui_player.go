@@ -115,8 +115,12 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 	} else if dur <= 0 && pl.Current() == nil {
 		st.shown, st.shownV, st.shownOK, st.gliding = 0, 0, false, false
 	} else {
+		var playV float32
+		if pl.Playing() && !st.active && dur > 0 {
+			playV = float32(max(pl.Speed(), 0) / dur)
+		}
 		var frac float32
-		frac, gliding = a.stepScrub(p, st, r, targetFrac, st.held && st.dragged)
+		frac, gliding = a.stepScrub(p, st, r, targetFrac, playV, st.held && st.dragged)
 		head = r.X + r.W*frac
 	}
 	if st.wave {
@@ -205,17 +209,19 @@ const (
 )
 
 // scrubFollow advances frac, at velocity vel (frac/s), dt seconds toward
-// target on a critically damped spring of natural frequency omega, arriving
-// monotonically without overshoot.
-func scrubFollow(frac, vel, target, omega, dt float32) (float32, float32) {
+// target moving at playV (frac/s) on a critically damped spring of natural
+// frequency omega, converging to zero steady-state lag without overshoot.
+func scrubFollow(frac, vel, target, playV, omega, dt float32) (float32, float32) {
 	if dt <= 0 {
 		return clamp01(frac), vel
 	}
-	d := frac - target
+	// target is the playhead at now (t+dt); its position at t was target-playV*dt.
+	d := frac - target + playV*dt
+	relV := vel - playV
 	e := float32(math.Exp(float64(-omega * dt)))
-	c := vel + omega*d
+	c := relV + omega*d
 	next := target + (d+c*dt)*e
-	nextV := (vel - c*omega*dt) * e
+	nextV := playV + (relV-c*omega*dt)*e
 	if next < 0 {
 		next = 0
 		if nextV < 0 {
@@ -233,13 +239,13 @@ func scrubFollow(frac, vel, target, omega, dt float32) (float32, float32) {
 // stepScrub returns the fraction (0..1) to draw the playhead at, gliding
 // smoothly across jumps while tracking active drags directly and settling
 // to zero extra frames once arrived.
-func (a *app) stepScrub(p painter, st *scrubState, r ui.Rect, target float32, direct bool) (frac float32, gliding bool) {
+func (a *app) stepScrub(p painter, st *scrubState, r ui.Rect, target, playV float32, direct bool) (frac float32, gliding bool) {
 	now := p.Now()
 	if r.W <= 0 {
 		return target, false
 	}
 	if !st.shownOK || direct || a.motion == motionOff {
-		st.shown, st.shownV, st.shownAt, st.shownOK, st.gliding = target, 0, now, true, false
+		st.shown, st.shownV, st.shownAt, st.shownOK, st.gliding = target, playV, now, true, false
 		return target, false
 	}
 	scale := p.Scale()
@@ -252,7 +258,7 @@ func (a *app) stepScrub(p painter, st *scrubState, r ui.Rect, target float32, di
 		// directly so normal playback stays crisp without churning 60fps on
 		// an otherwise idle window.
 		if abs32(target-st.shown)*widthPx < 1.5 {
-			st.shown, st.shownV, st.shownAt = target, 0, now
+			st.shown, st.shownV, st.shownAt = target, playV, now
 			return target, false
 		}
 		st.gliding = true
@@ -269,10 +275,13 @@ func (a *app) stepScrub(p painter, st *scrubState, r ui.Rect, target float32, di
 	if a.motion == motionLite {
 		omega = float32(scrubLiteOmega)
 	}
-	st.shown, st.shownV = scrubFollow(st.shown, st.shownV, target, omega, dt)
+	st.shown, st.shownV = scrubFollow(st.shown, st.shownV, target, playV, omega, dt)
 	st.shownAt = now
-	if abs32(target-st.shown)*widthPx <= 0.25 && abs32(st.shownV)*widthPx <= 1.5 {
-		st.shown, st.shownV, st.gliding = target, 0, false
+	// Residual displacement for a critically damped spring is |relV|/(e*omega);
+	// at <= 12 px/s with omega >= 24 rad/s that is under 0.2 px, so settling
+	// once within 0.25 px produces no visible step and never traps playback.
+	if abs32(target-st.shown)*widthPx <= 0.25 && abs32(st.shownV-playV)*widthPx <= 12 {
+		st.shown, st.shownV, st.gliding = target, playV, false
 		return target, false
 	}
 	p.AnimationFrame()

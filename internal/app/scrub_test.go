@@ -67,7 +67,7 @@ func TestScrubFollowArrivesWithoutOvershoot(t *testing.T) {
 		x, v := float32(0.1), float32(0)
 		prev := x
 		for range 120 {
-			x, v = scrubFollow(x, v, 0.85, omega, 1.0/120)
+			x, v = scrubFollow(x, v, 0.85, 0, omega, 1.0/120)
 			if x < prev-1e-6 || x > 0.85+1e-5 {
 				t.Fatalf("omega=%v forward: x=%v prev=%v, want monotonic in [0.1, 0.85]", omega, x, prev)
 			}
@@ -80,7 +80,7 @@ func TestScrubFollowArrivesWithoutOvershoot(t *testing.T) {
 		x, v = 0.9, 0
 		prev = x
 		for range 120 {
-			x, v = scrubFollow(x, v, 0, omega, 1.0/120)
+			x, v = scrubFollow(x, v, 0, 0, omega, 1.0/120)
 			if x > prev+1e-6 || x < 0 {
 				t.Fatalf("omega=%v backward: x=%v prev=%v, want monotonic in [0, 0.9]", omega, x, prev)
 			}
@@ -89,6 +89,47 @@ func TestScrubFollowArrivesWithoutOvershoot(t *testing.T) {
 		if x > 0.001 {
 			t.Fatalf("omega=%v backward: after 1s x=%v, want 0", omega, x)
 		}
+	}
+}
+
+// Seeking while a short track is actively playing must converge to the moving
+// playhead with zero lag and exit gliding instead of staying stuck at 60fps.
+func TestScrubSeekDuringPlaybackSettles(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.BarSpin = false
+	a.settings.Smoke = false
+	a.motion = motionFull
+	a.nowPlaying = true
+	a.npPane = paneStage
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "短曲", Duration: 60000})})
+	a.pl.SetLyrics(nil)
+	a.pl.Hold(2 * time.Second)
+	tt := ui.NewTester(a.view, 1000, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	// Jump forward while playing, then advance playback at real-time speed.
+	pos := 20 * time.Second
+	a.pl.Hold(pos)
+	a.redraw()
+	tt.Frame()
+	if !a.npScrub.gliding {
+		t.Fatal("seek during playback did not start gliding")
+	}
+	for range 45 {
+		pos += 16 * time.Millisecond
+		a.pl.Hold(pos)
+		a.redraw()
+		tt.Frame()
+	}
+	if a.npScrub.gliding {
+		t.Fatalf("scrubber stayed gliding during active playback: shown=%.5f target=%.5f v=%.5f",
+			a.npScrub.shown, float32(pos.Seconds()/60), a.npScrub.shownV)
+	}
+	want := float32(pos.Seconds() / 60)
+	if abs32(a.npScrub.shown-want) > 0.002 {
+		t.Fatalf("settled shown=%.5f, want %.5f", a.npScrub.shown, want)
 	}
 }
 
