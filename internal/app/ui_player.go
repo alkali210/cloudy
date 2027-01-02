@@ -45,8 +45,8 @@ type scrubState struct {
 	// smooth VSync repaints run while playing and fall back when stalled.
 	lastPos   float64
 	lastPosOK bool
+	lastPosAt time.Time
 	lastMoved time.Time
-	probed    bool
 	// lens makes the knob a lens of glass, as the sliders of iOS 26 have,
 	// for a bar on glass.
 	lens bool
@@ -160,11 +160,7 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 	if smoking > 0.01 {
 		lv, live := pl.Levels()
 		st.level.step(p.Now(), lv, live)
-		drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
-			p.FillGradient(box, ui.LinearGradient{Angle: 90, Oklab: true,
-				From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
-		})
-		drawStreakHead(p, head, cy, thick, st.level.group(0, 6), smoke, smoking)
+		drawStreak(p, trackRect, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
 	} else {
 		drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
 			p.Fill(box, fill, thick/2)
@@ -172,11 +168,7 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 	}
 	if drops {
 		a.drawTogetherDrops(p, st, r, cy, fill, knob)
-	} else if st.lens && knob > 0.01 {
-		w, h := 30*knob, 18*knob
-		p.Fill(ui.Rect{X: head - w/2, Y: cy - h/2, W: w, H: h}, white, h/2)
 	} else if knob > 0.01 {
-		d := 12 * knob
 		scale := p.Scale()
 		if scale <= 0 {
 			scale = 1
@@ -184,6 +176,12 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 		snapHead := snapPix(head, scale)
 		knobDx := head - snapHead
 		paintKnob := func() {
+			if st.lens {
+				w, h := 30*knob, 18*knob
+				p.Fill(ui.Rect{X: snapHead - w/2, Y: cy - h/2, W: w, H: h}, white, h/2)
+				return
+			}
+			d := 12 * knob
 			p.Shadow(ui.Rect{X: snapHead - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.3))
 			fillCircle(p, snapHead, cy, d/2, solid(fill))
 		}
@@ -205,12 +203,12 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 	now := p.Now()
 	if pl.Playing() && !st.active && dur > 0 {
 		if !st.lastPosOK {
-			st.lastPos, st.lastPosOK, st.probed = at, true, false
+			st.lastPos, st.lastPosOK, st.lastPosAt = at, true, now
 		} else if at != st.lastPos {
-			st.lastPos, st.lastMoved, st.probed = at, now, true
+			st.lastPos, st.lastMoved = at, now
 		}
 	} else {
-		st.lastPosOK, st.lastMoved, st.probed = false, time.Time{}, false
+		st.lastPosOK, st.lastPosAt, st.lastMoved = false, time.Time{}, time.Time{}
 	}
 	switch {
 	case gliding:
@@ -226,29 +224,34 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 			scale = 1
 		}
 		speed := max(pl.Speed(), 0.25)
-		perPixel := max(16*time.Millisecond, secs(dur/(float64(r.W*scale)*speed)))
-		wantSmooth := a.motion != motionOff && !a.settings.PowerSaver
+		pxPerSec := float64(r.W*scale) * speed / dur
+		perPixel := max(16*time.Millisecond, secs(1/pxPerSec))
+		wantSmooth := (p.Accelerated() || scrubSmoothAlways) && a.motion != motionOff && !a.settings.PowerSaver
 		advancing := !st.lastMoved.IsZero() && now.Sub(st.lastMoved) < 250*time.Millisecond
+		probing := st.lastMoved.IsZero() && !st.lastPosAt.IsZero() && now.Sub(st.lastPosAt) < 250*time.Millisecond
 		switch {
 		case wantSmooth && advancing:
-			// Playback is actively advancing: drive the GPU-translated
-			// sub-pixel edge smoothly on display VSync instead of stepping
-			// once per whole pixel.
-			fps := float32(60)
+			// Playback is actively advancing on GPU: adapt the VSync rate to
+			// the bar's pixel speed (~12 sub-pixel steps/px in full motion,
+			// ~8 in lite) to stay visually continuous without wasting frames.
+			fps := min(max(float32(pxPerSec*12), 15), 60)
 			if a.motion == motionLite {
-				fps = 30
+				fps = min(max(float32(pxPerSec*8), 12), 30)
 			}
 			p.AnimationFrameRate(fps)
-		case wantSmooth && !st.probed:
-			// Freshly started or resumed: check once shortly to detect live
-			// clock progression without burning frames if playback is held.
-			st.probed = true
+		case wantSmooth && probing:
+			// Freshly started or resumed: probe briefly for live clock
+			// progression without burning frames if playback is held.
 			p.After(min(perPixel, 60*time.Millisecond))
 		default:
 			p.Within(perPixel, min(perPixel, time.Second/15))
 		}
 	}
 }
+
+// scrubSmoothAlways lets headless ui.Tester tests exercise the GPU smooth
+// progress cadence when the software test host reports Accelerated() == false.
+var scrubSmoothAlways bool
 
 // Progress bar glide spring frequencies (critically damped, zero overshoot):
 // full motion matches motionSwap (260 ms), lite matches motionHover (150 ms).
@@ -474,13 +477,11 @@ func fillCircle(p painter, cx, cy, r float32, c style.Color) {
 // drawStreak draws what has played, as music plays: a streak of light,
 // brightest at its head, with the smoke of the head and its glow, swelling
 // with the bass.
-func drawStreak(p painter, played ui.Rect, head, cy, thick, bass float32, fill, smoke style.Color, smoking float32) {
-	p.FillGradient(played, ui.LinearGradient{Angle: 90, Oklab: true,
-		From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
-	drawStreakHead(p, head, cy, thick, bass, smoke, smoking)
-}
-
-func drawStreakHead(p painter, head, cy, thick, bass float32, smoke style.Color, smoking float32) {
+func drawStreak(p painter, track ui.Rect, head, cy, thick, bass float32, fill, smoke style.Color, smoking float32) {
+	drawScrubPlayed(p, track, head, thick, func(box ui.Rect) {
+		p.FillGradient(box, ui.LinearGradient{Angle: 90, Oklab: true,
+			From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
+	})
 	drawSmoke(p, head, cy, p.Now(), bass, smoke, smoking)
 	glow := 9 + 8*bass
 	// A box of its own, round: a box with no size gives a square glow,

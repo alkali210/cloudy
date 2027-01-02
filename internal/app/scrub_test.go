@@ -413,51 +413,156 @@ func TestScrubPlayedAdvancesSubpixelSmoothly(t *testing.T) {
 	}
 }
 
-// While playback is actively advancing (even with BarSpin off), the scrubber
-// requests continuous smooth frames; once playback stalls or holds constant,
-// it backs off to the low-rate per-pixel budget.
-func TestScrubSmoothCadenceDuringActivePlayback(t *testing.T) {
-	a := playerBarLayoutApp()
-	a.settings.BarSpin = false
-	a.settings.Smoke = false
-	a.motion = motionFull
-	pos := 30 * time.Second
-	a.pl.Hold(pos)
-	tt := ui.NewTester(a.view, 1280, 780)
+// With st.lens enabled (glass capsule knob), moving the playhead across
+// fractional sub-pixels inside a single device pixel must smoothly increase
+// the knob's leading-edge pixel coverage rather than snapping to whole pixels.
+func TestScrubLensKnobAdvancesSubpixelSmoothly(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "测试", Duration: 100000})})
+	st := &scrubState{lens: true, active: true, held: true, dragged: true}
+	pos := ui.NewSignal(float64(50))
+	tt := ui.NewTester(func() {
+		el := ui.Box().Style(style.Width(120), style.Height(24)).Draw(drawn(func(p painter, r ui.Rect) {
+			st.v = pos.Peek()
+			p.Fill(r, style.RGB(0, 0, 0), 0)
+			a.drawScrub(p, ui.Rect{X: 10, Y: 2, W: 100, H: 20}, st, scrubLook{
+				track:  style.RGB(0, 0, 0),
+				fill:   style.RGB(0, 0, 0),
+				height: 20,
+				thick:  4,
+				knob:   1,
+			})
+		}))
+		redrawn(el, func() { pos.Get() })
+	}, 120, 24)
 	defer tt.Close()
-	tt.Frame()
 
-	// Advance playback continuously for ~480ms: after the initial 60ms probe
-	// detects motion, the scrubber should run smoothly at ~60fps rather than
-	// waiting for the ~500ms whole-pixel interval.
-	for range 4 {
-		pos += 16 * time.Millisecond
-		a.pl.Hold(pos)
-		tt.Advance(16 * time.Millisecond)
-	}
-	before := tt.Stats().Frames
-	for range 30 {
-		pos += 16 * time.Millisecond
-		a.pl.Hold(pos)
-		tt.Advance(16 * time.Millisecond)
-	}
-	if got := tt.Stats().Frames - before; got < 24 {
-		t.Fatalf("during active playback, scrubber painted only %d frames in 480ms (want >= 24)", got)
-	}
-
-	// Freeze playback position: after the brief stall window (>250ms), the
-	// scrubber backs off to low-rate per-pixel wakeups.
-	tt.Advance(time.Second)
-	tt.Frame()
-	stalled := 0
-	for range 60 {
-		tt.Advance(time.Second / 60)
-		if tt.FrameRequested() {
-			stalled++
-			tt.Frame()
+	// head = 10 + (50 + i/8) = 60 + i/8; 30px-wide lens right edge sweeps [75, 76).
+	// MyGo's software transformedCoverage uses 4 horizontal samples per pixel,
+	// so a smooth sub-pixel translation produces 4 distinct coverage levels
+	// across 8 steps (vs at most 2 if snapped to whole pixels).
+	prev := uint8(0)
+	distinct := map[uint8]bool{}
+	for i := range 8 {
+		pos.Set(50 + float64(i)/8)
+		tt.Frame()
+		c := tt.Image().RGBAAt(75, 12)
+		if c.R < prev {
+			t.Fatalf("step %d: lens leading pixel went backwards: %d < %d", i, c.R, prev)
 		}
+		prev = c.R
+		distinct[c.R] = true
 	}
-	if stalled > 3 {
-		t.Fatalf("stalled playback asked for %d frames/sec (want <= 3)", stalled)
+	if len(distinct) < 4 {
+		t.Fatalf("lens leading pixel had only %d distinct coverage levels across 8 sub-pixel steps (want >= 4)", len(distinct))
 	}
+}
+
+// While playback is actively advancing on GPU (even with BarSpin off), the
+// scrubber adapts its smooth VSync cadence to the bar's pixel speed and backs
+// off to the low-rate per-pixel budget once playback stalls; under software
+// rendering it stays at the low per-pixel rate.
+func TestScrubSmoothCadenceDuringActivePlayback(t *testing.T) {
+	// Each Advance(4ms) moves Tester's clock by 4ms + 16ms(Frame) = 20ms,
+	// so 50 steps simulate exactly 1.0s without double-counting refreshes.
+	advance1s := func(a *app, tt *ui.Tester, pos *time.Duration, move bool) int {
+		before := tt.Stats().Frames
+		for range 50 {
+			if move {
+				*pos += 20 * time.Millisecond
+				a.pl.Hold(*pos)
+			}
+			tt.Advance(4 * time.Millisecond)
+		}
+		return tt.Stats().Frames - before
+	}
+
+	t.Run("gpu-adaptive", func(t *testing.T) {
+		scrubSmoothAlways = true
+		defer func() { scrubSmoothAlways = false }()
+
+		a := playerBarLayoutApp()
+		a.settings.BarSpin = false
+		a.settings.Smoke = false
+		a.settings.Motion = "full"
+		a.motion = motionFull
+		pos := 84 * time.Second
+		a.pl.Hold(pos)
+		tt := ui.NewTester(a.view, 1280, 780)
+		defer tt.Close()
+		tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+
+		// Standard ~4 min track (~1.2–1.8 px/s -> adaptive ~15–22 FPS,
+		// clearly smooth and well below flat 60 FPS).
+		pos += 20 * time.Millisecond
+		a.pl.Hold(pos)
+		a.redraw()
+		tt.Frame()
+		if got := advance1s(a, tt, &pos, true); got < 12 || got > 26 {
+			t.Fatalf("4 min track painted %d frames/sec (want adaptive 12..26)", got)
+		}
+
+		// Freeze playback position on the 4 min track: after the brief stall
+		// window (>250ms), the scrubber backs off to low-rate per-pixel wakeups.
+		tt.Advance(time.Second)
+		tt.Frame()
+		if stalled := advance1s(a, tt, &pos, false); stalled > 4 {
+			t.Fatalf("stalled playback painted %d frames/sec (want <= 4)", stalled)
+		}
+
+		// Short 30s track (~10+ px/s -> caps at 60 FPS in full motion, 30 FPS in lite).
+		a.pl.Cue([]music.Track{fixtureTrack(9, music.Track{Name: "短曲", Duration: 30000})})
+		pos = 5 * time.Second
+		a.pl.Hold(pos)
+		a.redraw()
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		pos += 20 * time.Millisecond
+		a.pl.Hold(pos)
+		a.redraw()
+		tt.Frame()
+		if got := advance1s(a, tt, &pos, true); got < 45 {
+			t.Fatalf("30s track in motionFull painted only %d frames/sec (want >= 45)", got)
+		}
+
+		a.settings.Motion = "lite"
+		a.motion = motionLite
+		a.redraw()
+		tt.Frame()
+		if got := advance1s(a, tt, &pos, true); got < 20 || got > 34 {
+			t.Fatalf("30s track in motionLite painted %d frames/sec (want 20..34)", got)
+		}
+	})
+
+	t.Run("software-fallback", func(t *testing.T) {
+		scrubSmoothAlways = false
+		a := playerBarLayoutApp()
+		a.settings.BarSpin = false
+		a.settings.Smoke = false
+		a.settings.Motion = "full"
+		a.motion = motionFull
+		pos := 84 * time.Second
+		a.pl.Hold(pos)
+		tt := ui.NewTester(a.view, 1280, 780)
+		defer tt.Close()
+		tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+
+		// Without GPU acceleration (p.Accelerated() == false), even active
+		// playback stays on the low-rate per-pixel wakeup budget.
+		pos += 20 * time.Millisecond
+		a.pl.Hold(pos)
+		a.redraw()
+		tt.Frame()
+		if frames := advance1s(a, tt, &pos, true); frames > 4 {
+			t.Fatalf("software renderer painted %d frames/sec (want <= 4)", frames)
+		}
+	})
 }

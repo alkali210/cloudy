@@ -275,11 +275,7 @@ func (a *app) flyScrub(from, to *flightSpot, k, shown func() float32) {
 		if smoking > 0 {
 			lv, live := pl.Levels()
 			st.level.step(p.Now(), lv, live)
-			drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
-				p.FillGradient(box, ui.LinearGradient{Angle: 90, Oklab: true,
-					From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
-			})
-			drawStreakHead(p, head, cy, thick, st.level.group(0, 6), smoke, smoking)
+			drawStreak(p, trackRect, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
 		} else {
 			drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
 				p.Fill(box, fill, thick/2)

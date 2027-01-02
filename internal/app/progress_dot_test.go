@@ -16,7 +16,10 @@ type dotRecorder struct {
 	boxes []ui.Rect
 }
 
-func (r *dotRecorder) Now() time.Time { return time.Unix(0, 0) }
+func (r *dotRecorder) Now() time.Time                     { return time.Unix(0, 0) }
+func (r *dotRecorder) Scale() float32                     { return 1 }
+func (*dotRecorder) Clip(_ ui.Rect, _ float32, fn func()) { fn() }
+func (*dotRecorder) Transform(_ ui.Matrix, fn func())     { fn() }
 func (*dotRecorder) FillGradient(ui.Rect, ui.LinearGradient, float32) {
 }
 func (r *dotRecorder) Fill(rect ui.Rect, _ style.Color, _ float32) { r.boxes = append(r.boxes, rect) }
