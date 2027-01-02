@@ -670,6 +670,16 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 				})
 			}
 		})
+		k.row("帧率限制", "限制所有窗口的最高刷新帧率，高刷新率屏幕上可降低 GPU 占用和耗电；选择「不限制」跟随显示器刷新率", func() {
+			labels := make([]string, len(maxFPSChoices))
+			for i, fps := range maxFPSChoices {
+				labels[i] = maxFPSLabel(fps)
+			}
+			k.choose("max-fps", "帧率限制", func() string { return maxFPSLabel(s.MaxFPS) }, labels, func(i int) {
+				s.MaxFPS = maxFPSChoices[i]
+				a.changed()
+			})
+		})
 		k.row("封面旋转", "播放时播放栏里的封面像黑胶一样转动", func() {
 			k.toggle("bar-spin", "播放栏封面旋转", &s.BarSpin, false, a.leavePowerSaver)
 		})

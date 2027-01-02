@@ -158,6 +158,9 @@ type settings struct {
 	// less motion (Windows's animation effects off), as Motion says: some
 	// turn those off for the desktop's speed, not to keep apps still (PR #28).
 	IgnoreSystemMotion bool `json:"ignoreSystemMotion,omitempty"`
+	// MaxFPS caps the refresh rate across all native windows (in frames per
+	// second); 0 follows the display's own refresh rate.
+	MaxFPS int `json:"maxFPS,omitempty"`
 	// AccentCover takes the accent from the cover playing: else the app's red.
 	AccentCover bool `json:"accentCover"`
 	// Accent is the color the listener gave the app, #RRGGBB, or empty for
@@ -823,6 +826,9 @@ func readSettings(path, file string) (settings, error) {
 	if err != nil {
 		s = defaultSettings()
 	}
+	if s.MaxFPS < 0 {
+		s.MaxFPS = 0
+	}
 	s.path, s.loaded = path, err == nil
 	return s, err
 }
@@ -879,6 +885,17 @@ func (s settings) applyAppearance() {
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
+}
+
+// maxFPSChoices are the global frame rate cap options offered in settings
+// (0 follows the display's refresh rate).
+var maxFPSChoices = []int{0, 30, 60, 90, 120, 144}
+
+func maxFPSLabel(fps int) string {
+	if fps <= 0 {
+		return "不限制"
+	}
+	return strconv.Itoa(fps) + " FPS"
 }
 
 // qualityLevel is the stream level NetEase names a quality by.
