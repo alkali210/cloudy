@@ -602,7 +602,9 @@ func (a *app) playerBar() {
 
 func (a *app) playerBarIn(liquid, floats bool) {
 	pl, win := a.pl, ui.Current().Size()
-	a.barScrub.lens = liquid && floats
+	// Keep the player bar knob round to match Now Playing rather than the
+	// wide pill lens on floating liquid glass.
+	a.barScrub.lens = false
 	room := ui.NewMemo(now(func() barRoom { return a.barRoomIn(win.Get().Width, floats) })).Get
 	counted := func() bool { return !room().compact }
 	// Glass shows anything through: what is on it keeps its contrast by
