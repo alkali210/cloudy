@@ -48,6 +48,11 @@ func (a *app) npCovers() bool { return a.npAt() >= 1 }
 func (a *app) npStep() {
 	a.npK = ui.NewAnimated(b2f(ui.Untrack(a.npShown)), npOpening)
 	follow(a.npShown, func(open, was bool) {
+		if was && !open {
+			// The hidden bar hasn't painted since Now Playing opened.
+			// Land at the flight's current position without a second seek.
+			a.barScrub.shownOK = false
+		}
 		if a.win != nil && open != was {
 			// The window buttons light over its dark backdrop, and as the
 			// theme over the pages (Windows).

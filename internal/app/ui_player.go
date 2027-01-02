@@ -28,6 +28,25 @@ type scrubState struct {
 	// it has gone since: Pressed is false off the bar, which is thin.
 	held   bool
 	active bool // dragged since the last frame, to seek once let go
+	// dragged is set once the pointer moves past a small threshold while
+	// held: a click glides smoothly, while a drag tracks 1:1.
+	dragged bool
+	pressX  float32
+	// shown is the displayed fraction (0..1) and its spring velocity (frac/s),
+	// gliding smoothly across seeks, bar clicks, lyric clicks and track
+	// switches without overshoot.
+	shown    float32
+	shownV   float32
+	shownAt  time.Time
+	shownOK  bool
+	gliding  bool
+	mountGen uint64
+	// lastPos / lastMoved detect whether playback is actively advancing so
+	// smooth VSync repaints run while playing and fall back when stalled.
+	lastPos   float64
+	lastPosOK bool
+	lastPosAt time.Time
+	lastMoved time.Time
 	// lens makes the knob a lens of glass, as the sliders of iOS 26 have,
 	// for a bar on glass.
 	lens bool
@@ -80,18 +99,37 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 	if !st.active {
 		at = pl.Position().Seconds()
 	}
-	frac := float32(0)
+	targetFrac := float32(0)
 	if dur > 0 {
-		frac = float32(min(1, max(0, at/dur)))
+		targetFrac = float32(min(1, max(0, at/dur)))
 	}
 	y := r.Y + (r.H-thick)/2
-	head, cy := r.X+r.W*frac, r.Y+r.H/2
+	head, cy := r.X+r.W*targetFrac, r.Y+r.H/2
 	// In a room, the listener's drop, gliding where the song jumped.
-	drops := false
+	drops, gliding := false, false
 	if st == &a.npScrub && !st.active && !pressed {
 		head, drops = a.stepTogetherDrops(p, st, r, head, dur)
 	} else {
 		st.drops.set = false
+	}
+	if drops {
+		// Keep the scrubber's own glide synced to the drop so leaving the
+		// room or grabbing the bar does not jump.
+		if r.W > 0 {
+			st.shown, st.shownV, st.shownAt, st.shownOK, st.gliding = clamp01((head-r.X)/r.W), 0, p.Now(), true, false
+		}
+	} else if dur <= 0 && pl.Current() == nil {
+		st.shown, st.shownV, st.shownOK, st.gliding = 0, 0, false, false
+	} else {
+		var playV float32
+		// Playing stays true while a seek buffers. A stationary clock
+		// needs a stationary target or a short track can glide forever.
+		if pl.Playing() && !st.active && dur > 0 && st.lastPosOK && at > st.lastPos {
+			playV = float32(max(pl.Speed(), 0) / dur)
+		}
+		var frac float32
+		frac, gliding = a.stepScrub(p, st, r, targetFrac, playV, st.held && st.dragged)
+		head = r.X + r.W*frac
 	}
 	if st.wave {
 		drawWave(p, r, head, cy, k.height, thick, pl)
@@ -117,25 +155,43 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 		}
 	}
 	played := ui.Rect{X: r.X, Y: y, W: max(thick, head-r.X), H: thick}
+	trackRect := ui.Rect{X: r.X, Y: y, W: r.W, H: thick}
 	if st.lamp {
 		drawBarGlow(p, played, cy, a.glowColor, a.glowGain())
 	}
 	if smoking > 0.01 {
 		lv, live := pl.Levels()
 		st.level.step(p.Now(), lv, live)
-		drawStreak(p, played, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
+		drawStreak(p, trackRect, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
 	} else {
-		p.Fill(played, fill, thick/2)
+		drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
+			p.Fill(box, fill, thick/2)
+		})
 	}
 	if drops {
 		a.drawTogetherDrops(p, st, r, cy, fill, knob)
-	} else if st.lens && knob > 0.01 {
-		w, h := 30*knob, 18*knob
-		p.Fill(ui.Rect{X: head - w/2, Y: cy - h/2, W: w, H: h}, white, h/2)
 	} else if knob > 0.01 {
-		d := 12 * knob
-		p.Shadow(ui.Rect{X: head - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.3))
-		fillCircle(p, head, cy, d/2, solid(fill))
+		scale := p.Scale()
+		if scale <= 0 {
+			scale = 1
+		}
+		snapHead := snapPix(head, scale)
+		knobDx := head - snapHead
+		paintKnob := func() {
+			if st.lens {
+				w, h := 30*knob, 18*knob
+				p.Fill(ui.Rect{X: snapHead - w/2, Y: cy - h/2, W: w, H: h}, white, h/2)
+				return
+			}
+			d := 12 * knob
+			p.Shadow(ui.Rect{X: snapHead - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.3))
+			fillCircle(p, snapHead, cy, d/2, solid(fill))
+		}
+		if abs32(knobDx)*scale >= 1e-3 {
+			p.Transform(ui.Translation(knobDx, 0), paintKnob)
+		} else {
+			paintKnob()
+		}
 	}
 	if pressed || st.active {
 		// Dragged, the time it would go to, to a tenth of a second,
@@ -146,19 +202,176 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 			drawChorusName(p, r, (x0+x1)/2, cy-thick/2, st.chorusNamed, named)
 		}
 	}
+	now := p.Now()
+	if pl.Playing() && !st.active && dur > 0 {
+		if !st.lastPosOK {
+			st.lastPos, st.lastPosOK, st.lastPosAt = at, true, now
+		} else if at != st.lastPos {
+			st.lastPos, st.lastMoved = at, now
+		}
+	} else {
+		st.lastPosOK, st.lastPosAt, st.lastMoved = false, time.Time{}, time.Time{}
+	}
 	switch {
+	case gliding:
+		// stepScrub already requested the next animation frame.
 	case smoking > 0.01 && (pl.Playing() || smoking < 1):
 		// The smoke drifts slowly, under a point a frame at 30 frames
 		// a second, which show it smooth for a quarter of what a 120 Hz
 		// display would draw.
 		p.After(time.Second / 30)
-	case pl.Playing() && !st.active && dur > 0:
-		// Again when the fill has moved a pixel of the screen, which
-		// takes a good part of a second, rather than every frame, and in
-		// a frame of what moves beside it, the cover or the backdrop.
-		perPixel := max(16*time.Millisecond, secs(dur/float64(r.W*p.Scale())))
-		p.Within(perPixel, min(perPixel, time.Second/15))
+	case pl.Playing() && !st.active && dur > 0 && r.W > 0:
+		scale := p.Scale()
+		if scale <= 0 {
+			scale = 1
+		}
+		speed := max(pl.Speed(), 0.25)
+		pxPerSec := float64(r.W*scale) * speed / dur
+		perPixel := max(16*time.Millisecond, secs(1/pxPerSec))
+		wantSmooth := (p.Accelerated() || scrubSmoothAlways) && a.motion != motionOff && !a.settings.PowerSaver
+		const stall = 250 * time.Millisecond
+		advancing := !st.lastMoved.IsZero() && now.Sub(st.lastMoved) < stall
+		probing := st.lastMoved.IsZero() && !st.lastPosAt.IsZero() && now.Sub(st.lastPosAt) < stall
+		switch {
+		case wantSmooth && advancing:
+			// Playback is actively advancing on GPU: adapt the VSync rate to
+			// the bar's pixel speed (~12 sub-pixel steps/px in full motion,
+			// ~8 in lite) to stay visually continuous without wasting frames.
+			fps := min(max(float32(pxPerSec*12), 15), 60)
+			if a.motion == motionLite {
+				fps = min(max(float32(pxPerSec*8), 12), 30)
+			}
+			p.AnimationFrameRate(fps)
+		case wantSmooth && probing:
+			// Freshly started or resumed: probe briefly for live clock
+			// progression without burning frames if playback is held.
+			p.After(min(perPixel, 60*time.Millisecond))
+		default:
+			p.Within(perPixel, min(perPixel, time.Second/15))
+		}
 	}
+}
+
+// scrubSmoothAlways lets headless ui.Tester tests exercise the GPU smooth
+// progress cadence when the software test host reports Accelerated() == false.
+var scrubSmoothAlways bool
+
+// scrubFollow advances frac, at velocity vel (frac/s), dt seconds toward
+// target moving at playV (frac/s) on a critically damped spring of natural
+// frequency omega, converging to zero steady-state lag without overshoot.
+func scrubFollow(frac, vel, target, playV, dt float32) (float32, float32) {
+	if dt <= 0 {
+		return clamp01(frac), vel
+	}
+	// target is the playhead at now (t+dt); its position at t was target-playV*dt.
+	d := frac - target + playV*dt
+	// On a second seek the old velocity may point away from the new
+	// target or carry us past it. For (d+c*t)*exp(-omega*t) to approach
+	// zero monotonically, relative velocity must lie between 0 and -omega*d.
+	const omega = 2 * math.Pi / 0.26 // motionSwap
+	limit := -omega * d
+	relV := min(max(vel-playV, min(0, limit)), max(0, limit))
+	e := float32(math.Exp(float64(-omega * dt)))
+	c := relV + omega*d
+	next := target + (d+c*dt)*e
+	nextV := playV + (relV-c*omega*dt)*e
+	if next < 0 {
+		next = 0
+		if nextV < 0 {
+			nextV = 0
+		}
+	} else if next > 1 {
+		next = 1
+		if nextV > 0 {
+			nextV = 0
+		}
+	}
+	return next, nextV
+}
+
+// stepScrub returns the fraction (0..1) to draw the playhead at, gliding
+// smoothly across jumps while tracking active drags directly and settling
+// to zero extra frames once arrived.
+func (a *app) stepScrub(p painter, st *scrubState, r ui.Rect, target, playV float32, direct bool) (frac float32, gliding bool) {
+	now := p.Now()
+	if r.W <= 0 {
+		return target, false
+	}
+	if !st.shownOK || direct || a.motion != motionFull {
+		st.shown, st.shownV, st.shownAt, st.shownOK, st.gliding = target, playV, now, true, false
+		return target, false
+	}
+	scale := p.Scale()
+	if scale <= 0 {
+		scale = 1
+	}
+	widthPx := r.W * scale
+	if !st.gliding {
+		// Steady playback advances at most ~1.25 px per wakeup; take those
+		// directly so normal playback stays crisp without churning 60fps on
+		// an otherwise idle window.
+		if abs32(target-st.shown)*widthPx < 1.5 {
+			st.shown, st.shownV, st.shownAt = target, playV, now
+			return target, false
+		}
+		st.gliding = true
+		if now.Sub(st.shownAt) > 50*time.Millisecond {
+			// Starting from rest after an idle period: begin the glide on
+			// this frame from where the bar stood rather than jumping ahead.
+			st.shownAt = now
+			p.AnimationFrame()
+			return st.shown, true
+		}
+	}
+	dt := float32(min(max(now.Sub(st.shownAt).Seconds(), 0), 0.05))
+	st.shown, st.shownV = scrubFollow(st.shown, st.shownV, target, playV, dt)
+	st.shownAt = now
+	// Residual displacement for a critically damped spring is |relV|/(e*omega);
+	// at <= 12 px/s with omega >= 24 rad/s that is under 0.2 px, so settling
+	// once within 0.25 px produces no visible step and never traps playback.
+	if abs32(target-st.shown)*widthPx <= 0.25 && abs32(st.shownV-playV)*widthPx <= 12 {
+		st.shown, st.shownV, st.gliding = target, playV, false
+		return target, false
+	}
+	p.AnimationFrame()
+	return st.shown, true
+}
+
+// snapPix rounds v (in DIPs) to whole device pixels at scale, matching
+// MyGo's Painter.snap.
+func snapPix(v, scale float32) float32 {
+	if scale <= 0 {
+		scale = 1
+	}
+	return float32(math.Floor(float64(v*scale)+0.5+1e-3)) / scale
+}
+
+// drawScrubPlayed paints the played portion of track up to head at continuous
+// float32 sub-pixel precision on the GPU: the stationary rounded track clips
+// the left cap while a sub-pixel translation in (-1/scale, 0] positions the
+// pixel-snapped capsule's right edge at exact head without whole-pixel or
+// quarter-pixel quantization.
+func drawScrubPlayed(p painter, track ui.Rect, head, thick float32, paint func(ui.Rect)) {
+	scale := p.Scale()
+	if scale <= 0 {
+		scale = 1
+	}
+	right := min(track.X+track.W, max(track.X+thick, head))
+	ceilRight := float32(math.Ceil(float64(right*scale))) / scale
+	if ceilRight < track.X+thick {
+		ceilRight = track.X + thick
+	}
+	subDx := right - ceilRight // in (-1/scale, 0]
+	box := ui.Rect{X: track.X, Y: track.Y, W: ceilRight - track.X, H: thick}
+	if abs32(subDx)*scale < 1e-3 {
+		paint(box)
+		return
+	}
+	p.Clip(track, thick/2, func() {
+		p.Transform(ui.Translation(subDx, 0), func() {
+			paint(box)
+		})
+	})
 }
 
 // drawWave draws the loudness of the track playing along r as its
@@ -261,9 +474,11 @@ func fillCircle(p painter, cx, cy, r float32, c style.Color) {
 // drawStreak draws what has played, as music plays: a streak of light,
 // brightest at its head, with the smoke of the head and its glow, swelling
 // with the bass.
-func drawStreak(p painter, played ui.Rect, head, cy, thick, bass float32, fill, smoke style.Color, smoking float32) {
-	p.FillGradient(played, ui.LinearGradient{Angle: 90, Oklab: true,
-		From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
+func drawStreak(p painter, track ui.Rect, head, cy, thick, bass float32, fill, smoke style.Color, smoking float32) {
+	drawScrubPlayed(p, track, head, thick, func(box ui.Rect) {
+		p.FillGradient(box, ui.LinearGradient{Angle: 90, Oklab: true,
+			From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
+	})
 	drawSmoke(p, head, cy, p.Now(), bass, smoke, smoking)
 	glow := 9 + 8*bass
 	// A box of its own, round: a box with no size gives a square glow,

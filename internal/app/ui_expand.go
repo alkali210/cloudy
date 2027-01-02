@@ -243,7 +243,7 @@ func (a *app) flyScrub(from, to *flightSpot, k, shown func() float32) {
 		choruses, chorusSince := a.choruses(p.Now())
 		at := float32(0)
 		if dur > 0 {
-			at = float32(pl.Position().Seconds() / dur)
+			at = clamp01(float32(pl.Position().Seconds() / dur))
 		}
 		smoking := b2f(a.settings.Smoke && pl.Playing() && !pl.Loading())
 		const thick = 4
@@ -268,15 +268,18 @@ func (a *app) flyScrub(from, to *flightSpot, k, shown func() float32) {
 			}
 		}
 		played := ui.Rect{X: b.X, Y: y, W: max(thick, head-b.X), H: thick}
+		trackRect := ui.Rect{X: b.X, Y: y, W: b.W, H: thick}
 		if st.lamp {
 			drawBarGlow(p, played, cy, a.glowColor, a.glowGain()*k)
 		}
 		if smoking > 0 {
 			lv, live := pl.Levels()
 			st.level.step(p.Now(), lv, live)
-			drawStreak(p, played, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
+			drawStreak(p, trackRect, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
 		} else {
-			p.Fill(played, fill, thick/2)
+			drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
+				p.Fill(box, fill, thick/2)
+			})
 		}
 	}))
 	redrawn(box, func() { k() })
