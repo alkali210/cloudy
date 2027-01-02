@@ -25,6 +25,9 @@ const (
 	// hiddenDelay is how long after the window hides or minimizes: past
 	// the two seconds after which its renderer frees its frame.
 	hiddenDelay = 2500 * time.Millisecond
+	// Keep a quick trip to the taskbar cheap. After this long MyGo also
+	// lets go of a hidden or minimized window's image textures.
+	backgroundDelay = 30 * time.Second
 	// blurDelay is how long after the window loses the focus to another.
 	blurDelay = 3 * time.Second
 	// pageDelay is how long after the last change of page, browsing having
@@ -48,6 +51,9 @@ const (
 	// heap in use, some 16 MB with SetGCPercent(40).
 	quietWorth = 24 << 20
 	eventWorth = 16 << 20
+	// In the background a cover change or a long queue saved can leave
+	// this much unused for the rest of the song. Keep the same quietGap.
+	backgroundWorth = 10 << 20
 )
 
 // memRelease is when memory last went back, and the release on its way.
@@ -57,6 +63,11 @@ type memRelease struct {
 	worth   uint64 // the least memory the release on its way needs to get back; 0, any
 	last    time.Time
 	count   int // how many times memory went back, for the mem scene
+
+	hidden    bool // in the tray or minimized
+	trimmed   bool // out of sight beyond the grace period
+	trimTimer *time.Timer
+	hiddenGen int // which time out of sight the delayed trim belongs to
 }
 
 // releaseSoon gives back the memory of a view just gone, once
@@ -108,10 +119,14 @@ func (a *app) releaseDue() {
 }
 
 // quietCheck gives back the memory piled up, unused, when quietEvery
-// finds quietWorth of it quietGap after it last went back.
+// finds enough of it quietGap after it last went back.
 func (a *app) quietCheck() {
 	m := &a.mem
-	if m.pending || a.npMoving() || time.Since(m.last) < quietGap || reclaimable() < quietWorth {
+	worth := uint64(quietWorth)
+	if m.trimmed {
+		worth = backgroundWorth
+	}
+	if m.pending || a.npMoving() || time.Since(m.last) < quietGap || reclaimable() < worth {
 		return
 	}
 	a.freeOSMemory()
@@ -128,26 +143,91 @@ func (a *app) watchQuiet() {
 			if a.perf != nil {
 				a.perf.lookFromBackground(a.readPerfGraphics)
 			}
-			if reclaimable() >= quietWorth {
+			// Only the main thread knows which threshold applies.
+			if reclaimable() >= backgroundWorth {
 				mygo.RunOnMain(a.quietCheck)
 			}
 		}
 	}()
 }
 
-// releaseHidden lets go of what a hidden window has no use for, then gives
-// the memory back: hidden to the tray, the covers asked for least recently
-// beyond hiddenArtLimit too, and what the window drew (releaseViews), as it
-// may stay hidden for hours. Minimized, it keeps them: it is often back
-// soon.
+// A window in the tray lets go of its drawings and older covers at once.
+// A minimized one keeps them until backgroundDelay, as it is often back soon.
 func (a *app) releaseHidden(tray bool) {
-	if tray {
+	a.watchHidden()
+	if tray && !a.mem.trimmed {
 		a.art.setHidden(true)
 		a.releaseViews()
 	}
 	a.trimPageCaches()
 	a.trimAutoCache()
 	a.releaseAfter(hiddenDelay, 0)
+}
+
+// watchHidden starts one grace period, even when a minimized window then
+// goes to the tray. A later minimize gets a fresh one.
+func (a *app) watchHidden() {
+	if !a.mem.hidden {
+		a.mem.hidden = true
+		a.delayTrim()
+	}
+}
+
+func (a *app) delayTrim() {
+	m := &a.mem
+	if m.trimTimer != nil {
+		m.trimTimer.Stop()
+	}
+	m.hiddenGen++
+	if a.win != nil {
+		gen := m.hiddenGen
+		m.trimTimer = time.AfterFunc(backgroundDelay, func() {
+			mygo.RunOnMain(func() { a.backgroundDue(gen) })
+		})
+	}
+}
+
+func (a *app) backgroundDue(gen int) {
+	if !a.mem.hidden || a.mem.hiddenGen != gen || a.mem.trimmed {
+		return
+	}
+	a.mem.trimmed = true
+	a.art.setLimit(backgroundArtLimit)
+	a.live.changed()
+	a.releaseViews()
+	// Keep up to two pages of each kind, always keeping those in use.
+	a.trimPageCachesTo(2)
+	if a.plView.route != a.route {
+		// The search and sort are in pageKeep. Their copies of the songs
+		// can keep a whole evicted playlist alive.
+		a.plView = plView{}
+	}
+	a.releaseAfter(0, 0)
+}
+
+// A capture, inspection or click needs the main view even out of sight.
+// Keep it for the rest of the interaction without showing the window.
+func (a *app) resumeMainView() {
+	if a.mem.hidden {
+		a.delayTrim()
+	}
+	if a.mem.trimmed {
+		a.mem.trimmed = false
+		a.live.changed()
+	}
+}
+
+func (a *app) windowBack() {
+	if a.win != nil && (!a.win.IsVisible() || a.win.IsMinimized()) {
+		return
+	}
+	a.mem.hidden = false
+	if t := a.mem.trimTimer; t != nil {
+		t.Stop()
+		a.mem.trimTimer = nil
+	}
+	a.art.setHidden(false)
+	a.resumeMainView()
 }
 
 // releaseViews lets go of what the window drew, each of it drawn again for
@@ -168,24 +248,33 @@ func (a *app) releaseViews() {
 	clear(a.pageGallery.thumbSeen)
 }
 
-// hiddenArtLimit is how many bytes of covers the cache keeps while the
-// window is hidden to the tray.
-const hiddenArtLimit = 8 << 20
+// The tray keeps fewer covers at once. After the grace period both
+// hidden and minimized windows keep only the most recent few megabytes.
+const (
+	hiddenArtLimit     = 8 << 20
+	backgroundArtLimit = 4 << 20
+)
 
 // setHidden keeps the tray budget in effect even for covers that finish
 // loading after the window has gone away.
 func (c *artCache) setHidden(hidden bool) {
-	c.limit = artLimit
 	if hidden {
-		c.limit = hiddenArtLimit
-		if c.size > c.limit {
-			c.trim(c.limit)
-		}
+		c.setLimit(hiddenArtLimit)
+	} else {
+		c.setLimit(artLimit)
 	}
 }
 
-// npMoving reports whether Now Playing is opening or closing.
-func (a *app) npMoving() bool { return a.npAt() > 0.001 && a.npAt() < 0.999 }
+func (c *artCache) setLimit(limit int) {
+	c.limit = limit
+	if c.size > limit {
+		c.trim(limit)
+	}
+}
+
+// A transition frozen while the window is out of sight must not hold up
+// every release until the next frame.
+func (a *app) npMoving() bool { return !a.mem.hidden && a.npAt() > 0.001 && a.npAt() < 0.999 }
 
 func (a *app) freeOSMemory() {
 	a.mem.last = time.Now()

@@ -327,6 +327,9 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 	var capture, uiWin *mygo.Window
 	err = errors.New("Cloudy event loop has stopped")
 	mygo.RunOnMain(func() {
+		if (req.Action == "ui" || req.Action == "capture") && (req.Window == "" || req.Window == "main") {
+			a.resumeMainView()
+		}
 		switch req.Action {
 		case "hello":
 			resp.Protocol = automationProtocol

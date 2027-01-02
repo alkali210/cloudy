@@ -10,4 +10,4 @@ type coverThumb struct{}
 
 func (*coverThumb) set(hwnd uintptr, img image.Image) {}
 
-func thumbImage(cover []byte) image.Image { return nil }
+func (*app) prepareThumb(thumbState) {}

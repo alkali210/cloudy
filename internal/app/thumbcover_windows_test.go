@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"runtime"
 	"syscall"
@@ -67,6 +68,27 @@ func thumbWindow(t *testing.T) uintptr {
 	return hwnd
 }
 
+// A 600px JPEG fits without an intermediate resize, but a large original must not stay for the whole song.
+func TestThumbImageBudget(t *testing.T) {
+	for _, side := range []int{600, 1200} {
+		var b bytes.Buffer
+		img := image.NewYCbCr(image.Rect(0, 0, side, side), image.YCbCrSubsampleRatio420)
+		if err := jpeg.Encode(&b, img, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := thumbImage(b.Bytes())
+		if got == nil {
+			t.Fatal("cover did not decode")
+		}
+		if side == 600 && got.Bounds() != img.Bounds() {
+			t.Error("a JPEG that already fits was resized")
+		}
+		if side == 1200 && got.Bounds().Dx() > thumbKept {
+			t.Error("kept the full-size cover")
+		}
+	}
+}
+
 // A new cover goes to DWM as it comes, not when DWM asks: the taskbar
 // stretched it to the window's wide proportions the first time the pointer
 // came after a song changed (#89, #223). Asked through the window, it makes
@@ -78,7 +100,15 @@ func TestNewCoverGivenAtOnce(t *testing.T) {
 	hwnd := thumbWindow(t)
 	send := user32.NewProc("SendMessageW")
 	var c coverThumb
-	c.set(hwnd, thumbImage(redCover(t)))
+	img := thumbImage(redCover(t))
+	room := c.wanted()
+	w, h := thumbRoom(room[0], room[1])
+	first := scaleThumb(img, w, h)
+	first.room = room
+	c.setReady(hwnd, img, first)
+	if c.ready != first {
+		t.Error("scaled the prepared cover again")
+	}
 	if len(d.given) != 1 || d.given[0] != [2]int{101, 101} || d.invalidated != 0 {
 		t.Fatalf("given %v, invalidated %d: want one 101×101 for the first room", d.given, d.invalidated)
 	}
@@ -91,7 +121,8 @@ func TestNewCoverGivenAtOnce(t *testing.T) {
 	if c.ready != ready || ready == nil {
 		t.Error("asked again for the same room, the thumbnail was made again")
 	}
-	c.set(hwnd, thumbImage(redCover(t)))
+	// The next cover was prepared before DWM asked for a different size.
+	c.setReady(hwnd, img, first)
 	if len(d.given) != 4 || d.given[1] != d.given[3] || d.given[1][0] != d.given[1][1] || d.invalidated != 0 {
 		t.Fatalf("given %v, invalidated %d: want three more of one square size", d.given, d.invalidated)
 	}

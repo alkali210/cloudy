@@ -78,8 +78,8 @@ type artCache struct {
 // artLimit is how many bytes of covers the cache keeps. A cover keeps its
 // data, some 50–100 KB for Now Playing's and a few for a row's, so this
 // is still a thousand or more: going back to a page shows its covers as
-// they were rather than loading them again. Hidden to the tray, the cache
-// keeps only hiddenArtLimit (see releaseHidden).
+// they were rather than loading them again. In the tray and after a long
+// minimize the cache keeps less (see releaseHidden and backgroundDue).
 const artLimit = 32 << 20
 
 func newArtCache(post func(func())) *artCache {

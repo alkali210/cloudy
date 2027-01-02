@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"math"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 )
 
 // setup mixes by hand, with nothing playing.
@@ -381,6 +383,21 @@ func TestStream(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Error("Close did not close the decoder")
+}
+
+// An OnEnd listener referring to its own player used to keep every closed stream alive.
+func TestClosedStreamReleasesPlayer(t *testing.T) {
+	setup(t)
+	closed := func() weak.Pointer[Player] {
+		p := NewPlayer(&genDecoder{ch: 2, length: 5000})
+		p.OnEnd(func() { p.Playing() })
+		p.Close()
+		return weak.Make(p)
+	}()
+	runtime.GC()
+	if closed.Value() != nil {
+		t.Fatal("the closed player's cleanup still holds the player through OnEnd")
+	}
 }
 
 func TestStreamLoopsWithoutGap(t *testing.T) {

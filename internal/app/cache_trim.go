@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -66,14 +67,24 @@ func trimMap[K comparable, V any](m map[K]V, limit int, seen func(K) time.Time, 
 // those loading, the liked songs, the signed-in user's page and the
 // playlist being selected in.
 func (a *app) trimPageCaches() {
+	a.trimPageCachesTo(math.MaxInt)
+}
+
+// trimPageCachesTo applies a smaller budget in the background. As when
+// browsing, a page in use stays even if that takes it over budget.
+func (a *app) trimPageCachesTo(limit int) {
 	a.trimPageThumbs()
 	seen := func(page pageKind) func(music.Ref) time.Time {
 		return func(id music.Ref) time.Time { return a.pageSeen[pageKey(page, id)] }
 	}
 	showing := func(page pageKind, id music.Ref) bool { return a.route.page == page && a.route.ref == id }
 	before := len(a.playlists)
-	trimMap(a.playlists, maxCachedPlaylists, seen(pagePlaylist), func(id music.Ref, _ *music.Playlist) bool {
-		return showing(pagePlaylist, id) || a.isLikedPlaylist(id) || a.loadingPl[id] || a.plLoads[id] != nil || a.playlistQueueActive(id) || a.batch.on && a.batch.playlist == id
+	trimMap(a.playlists, min(maxCachedPlaylists, limit), seen(pagePlaylist), func(id music.Ref, _ *music.Playlist) bool {
+		// A partial load still needs its page to repair gaps in the
+		// playing queue on retry, even between loading attempts.
+		return showing(pagePlaylist, id) || a.isLikedPlaylist(id) || a.loadingPl[id] || a.plLoads[id] != nil ||
+			a.plQueue != nil && a.plQueue.ref == id && a.plQueue.retry != nil ||
+			a.batch.on && a.batch.playlist == id || a.pl != nil && a.cardCurrent(pageKey(pagePlaylist, id))
 	})
 	if len(a.playlists) != before {
 		for id := range a.playlistAt {
@@ -97,19 +108,19 @@ func (a *app) trimPageCaches() {
 			}
 		}
 	}
-	trimMap(a.artists, maxCachedArtists, seen(pageArtist), func(id music.Ref, d *artistData) bool {
+	trimMap(a.artists, min(maxCachedArtists, limit), seen(pageArtist), func(id music.Ref, d *artistData) bool {
 		return showing(pageArtist, id) || d != nil && (d.loading || d.latestLoading)
 	})
-	trimMap(a.albums, maxCachedAlbums, seen(pageAlbum), func(id music.Ref, d *albumData) bool {
+	trimMap(a.albums, min(maxCachedAlbums, limit), seen(pageAlbum), func(id music.Ref, d *albumData) bool {
 		return showing(pageAlbum, id) || d != nil && d.loading
 	})
-	trimMap(a.users, maxCachedUsers, seen(pageUser), func(id music.Ref, d *userData) bool {
+	trimMap(a.users, min(maxCachedUsers, limit), seen(pageUser), func(id music.Ref, d *userData) bool {
 		return showing(pageUser, id) || a.ownPage(id) || d != nil && (d.loading > 0 || d.subsLoading > 0)
 	})
-	trimMap(a.podcasts, maxCachedPodcasts, seen(pagePodcast), func(id music.Ref, d *podcastData) bool {
+	trimMap(a.podcasts, min(maxCachedPodcasts, limit), seen(pagePodcast), func(id music.Ref, d *podcastData) bool {
 		return showing(pagePodcast, id) || d != nil && (d.loading || d.page.loading)
 	})
-	trimMap(a.searches, maxCachedSearches, func(r route) time.Time { return a.pageSeen[r] }, func(r route, d *searchData) bool {
+	trimMap(a.searches, min(maxCachedSearches, limit), func(r route) time.Time { return a.pageSeen[r] }, func(r route, d *searchData) bool {
 		return r == a.route || r == a.searched || d != nil && d.page.loading
 	})
 	// And what was seen of the pages let go.

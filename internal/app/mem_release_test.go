@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/nya-owo/cloudy/internal/lyrics"
 	"github.com/nya-owo/cloudy/internal/music"
 )
 
@@ -220,6 +221,137 @@ func TestReleaseHiddenTrimsArt(t *testing.T) {
 	}
 	if a.art.size <= hiddenArtLimit || a.art.size > artLimit {
 		t.Fatalf("shown: covers %d MB", a.art.size>>20)
+	}
+}
+
+// A brief minimize keeps covers and drawings, even if an earlier timer fires during the next one.
+func TestLongMinimizeReleasesOnlyWhileStillAway(t *testing.T) {
+	a := newTestApp()
+	for i := range 16 {
+		a.art.add(fmt.Sprint(i), &artwork{size: 1 << 20})
+	}
+	a.backdropCache.canvas = &ui.Canvas{}
+	a.releaseHidden(false)
+	first := a.mem.hiddenGen
+	a.windowBack()
+	a.backgroundDue(first)
+	a.releaseHidden(false)
+	a.backgroundDue(first)
+	if a.art.size != 16<<20 || a.backdropCache.canvas == nil {
+		t.Fatal("a stale timer dropped a recently visible window's resources")
+	}
+	a.backgroundDue(a.mem.hiddenGen)
+	if a.art.size > backgroundArtLimit || a.backdropCache.canvas != nil {
+		t.Fatal("a long minimize kept the full cover cache or the backdrop")
+	}
+	for i := range 16 {
+		a.art.add(fmt.Sprint("late", i), &artwork{size: 1 << 20})
+	}
+	if a.art.size > backgroundArtLimit {
+		t.Fatal("late covers refilled the minimized cache")
+	}
+	a.windowBack()
+	for i := range 16 {
+		a.art.add(fmt.Sprint("restored", i), &artwork{size: 1 << 20})
+	}
+	if a.art.size <= hiddenArtLimit {
+		t.Fatal("the restored window still has the tray budget")
+	}
+}
+
+// The delayed trim drops old pages and their sorted copies without losing the queue or the page to restore.
+func TestBackgroundKeepsActivePagesAndQueue(t *testing.T) {
+	a := newTestApp()
+	for i := int64(1); i <= 8; i++ {
+		id := neteaseRef(i)
+		a.playlists[id] = new(fixtureList(music.Playlist{ID: id.ID, Tracks: []music.Track{fixtureSong(i)}}))
+	}
+	a.route = pageKey(pagePlaylist, neteaseRef(1))
+	a.plView = plView{route: a.route, query: "song", whole: a.playlists[a.route.ref].Tracks}
+	a.keepPage()
+	a.pushHistory(a.route)
+	a.route = pageKey(pagePlaylist, neteaseRef(2))
+	a.loadingPl[neteaseRef(3)] = true
+	a.playlists[neteaseRef(4)].Fixed = true
+	a.pl.Cue(a.playlists[neteaseRef(5)].Tracks)
+	a.plQueue = &playlistQueue{ref: neteaseRef(6), retry: a.playlists[neteaseRef(6)]}
+	want := a.pl.Current().Key()
+	a.releaseHidden(true)
+	a.backgroundDue(a.mem.hiddenGen)
+	if a.playlists[neteaseRef(1)] != nil || a.plView.whole != nil {
+		t.Fatal("the page left behind still holds its songs")
+	}
+	for _, id := range []int64{2, 3, 4, 5, 6} {
+		if a.playlists[neteaseRef(id)] == nil {
+			t.Fatalf("dropped playlist %d while in use", id)
+		}
+	}
+	if len(a.pl.Queue()) != 1 || a.pl.Current().Key() != want {
+		t.Fatal("trimming pages changed playback")
+	}
+	a.windowBack()
+	a.restorePage(pageKey(pagePlaylist, neteaseRef(1)))
+	if a.plView.query != "song" {
+		t.Fatal("going back lost the search")
+	}
+}
+
+// An unseen lyrics pane used to lay out each new song; on return it should show the one playing.
+func TestBackgroundRestoresCurrentLyrics(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.LyricPerspective = false
+	a.nowPlaying = true
+	cue := func(id int64, text string) {
+		a.pl.Cue([]music.Track{fixtureTrack(id, music.Track{Duration: 80000})})
+		a.pl.SetLyrics([]lyrics.Line{{Text: text}, {At: 5 * time.Second, Text: "next line"}})
+		a.redraw()
+	}
+	cue(1, "first song")
+	tt := ui.NewTester(a.view, 1200, 760)
+	settle(tt)
+	if !tt.HasText("first song") {
+		t.Fatal("lyrics missing before minimize")
+	}
+	a.releaseHidden(false)
+	a.backgroundDue(a.mem.hiddenGen)
+	settle(tt)
+	cue(2, "second song")
+	settle(tt)
+	if tt.HasText("first song") || tt.HasText("second song") {
+		t.Fatal("the hidden window kept laying out lyrics")
+	}
+	if lines, _ := a.pl.Lyrics(); len(lines) == 0 || lines[0].Text != "second song" {
+		t.Fatal("hiding the lyrics pane lost the player's lyrics")
+	}
+	a.resumeMainView()
+	settle(tt)
+	if !a.mem.hidden || !tt.HasText("second song") {
+		t.Fatal("a capture needs current lyrics without showing the window")
+	}
+	a.backgroundDue(a.mem.hiddenGen)
+	settle(tt)
+	if tt.HasText("second song") {
+		t.Fatal("a hidden capture kept the lyrics pane indefinitely")
+	}
+	a.windowBack()
+	settle(tt)
+	if !a.nowPlaying || !tt.HasText("second song") || tt.HasText("first song") {
+		t.Fatal("the restored pane did not follow the change of song")
+	}
+}
+
+// A minimize halfway through opening Now Playing used to wait forever for the next frame.
+func TestHiddenTransitionAllowsRelease(t *testing.T) {
+	a := newTestApp()
+	ui.NewTester(func() {
+		a.liveHere()
+		a.npK = ui.NewAnimated(0.5, nPop)
+	}, 10, 10).Frame()
+	a.releaseHidden(false)
+	a.releaseDue()
+	if a.mem.count != 1 || a.mem.pending {
+		t.Fatal("a frozen transition held up the release")
 	}
 }
 
