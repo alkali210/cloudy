@@ -58,3 +58,280 @@ func TestScrubSeeksOnRelease(t *testing.T) {
 		t.Errorf("let go at 60%%, at %v", pos)
 	}
 }
+
+// The progress bar's glide spring approaches its target monotonically from
+// either direction with zero overshoot and stays within [0, 1].
+func TestScrubFollowArrivesWithoutOvershoot(t *testing.T) {
+	for _, omega := range []float32{scrubFullOmega, scrubLiteOmega} {
+		// Forward jump.
+		x, v := float32(0.1), float32(0)
+		prev := x
+		for range 120 {
+			x, v = scrubFollow(x, v, 0.85, omega, 1.0/120)
+			if x < prev-1e-6 || x > 0.85+1e-5 {
+				t.Fatalf("omega=%v forward: x=%v prev=%v, want monotonic in [0.1, 0.85]", omega, x, prev)
+			}
+			prev = x
+		}
+		if abs32(x-0.85) > 0.001 {
+			t.Fatalf("omega=%v forward: after 1s x=%v, want 0.85", omega, x)
+		}
+		// Backward jump (e.g. track switch back to 0).
+		x, v = 0.9, 0
+		prev = x
+		for range 120 {
+			x, v = scrubFollow(x, v, 0, omega, 1.0/120)
+			if x > prev+1e-6 || x < 0 {
+				t.Fatalf("omega=%v backward: x=%v prev=%v, want monotonic in [0, 0.9]", omega, x, prev)
+			}
+			prev = x
+		}
+		if x > 0.001 {
+			t.Fatalf("omega=%v backward: after 1s x=%v, want 0", omega, x)
+		}
+	}
+}
+
+// Seeking playback glides the displayed playhead smoothly across intermediate
+// frames in both the player bar and Now Playing, without overshoot, and stops
+// requesting animation frames once settled.
+func TestScrubSeekGlidesSmoothlyAndSettles(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nowPlaying bool
+		motion     string
+	}{
+		{name: "bar-full", nowPlaying: false, motion: "full"},
+		{name: "bar-lite", nowPlaying: false, motion: "lite"},
+		{name: "np-full", nowPlaying: true, motion: "full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := playerBarLayoutApp()
+			a.settings.BarSpin = false
+			a.settings.Smoke = false
+			a.settings.Motion = tc.motion
+			a.nowPlaying = tc.nowPlaying
+			a.pl.Seek(25 * time.Second) // ~10% of 249s
+			tt := ui.NewTester(a.view, 1280, 780)
+			defer tt.Close()
+			tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+			tt.Frame()
+			tt.Advance(time.Second)
+			tt.Frame()
+
+			st := &a.barScrub
+			if tc.nowPlaying {
+				st = &a.npScrub
+			}
+			start := st.shown
+			want := float32(180.0 / 249.0)
+			a.pl.Seek(180 * time.Second)
+			a.redraw()
+			tt.Frame()
+
+			if !st.gliding {
+				t.Fatalf("seek did not start gliding (shown=%v, want=%v)", st.shown, want)
+			}
+			sawMiddle := false
+			prev := start
+			for range 60 {
+				tt.Advance(16 * time.Millisecond)
+				tt.Frame()
+				cur := st.shown
+				if cur < prev-1e-5 || cur > want+1e-4 {
+					t.Fatalf("non-monotonic or overshoot: cur=%v prev=%v want=%v", cur, prev, want)
+				}
+				if cur > start+0.05 && cur < want-0.05 {
+					sawMiddle = true
+				}
+				prev = cur
+			}
+			if !sawMiddle {
+				t.Fatalf("glide never painted intermediate positions between %v and %v (ended at %v)", start, want, st.shown)
+			}
+			if abs32(st.shown-want) > 0.002 || st.gliding {
+				t.Fatalf("glide did not settle: shown=%v want=%v gliding=%v", st.shown, want, st.gliding)
+			}
+			// Paused and settled: must not keep requesting animation frames.
+			for range 5 {
+				tt.Advance(50 * time.Millisecond)
+				if tt.FrameRequested() {
+					t.Fatal("settled progress bar kept requesting frames")
+				}
+			}
+		})
+	}
+}
+
+// With motion turned off or system ReduceMotion enabled, seeking jumps
+// immediately with no gliding and no extra animation frames.
+func TestScrubMotionOffJumpsDirectly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		motion string
+		reduce bool
+	}{
+		{name: "setting-off", motion: "off", reduce: false},
+		{name: "reduce-motion", motion: "full", reduce: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := playerBarLayoutApp()
+			a.settings.BarSpin = false
+			a.settings.Smoke = false
+			a.settings.Motion = tc.motion
+			a.pl.Seek(20 * time.Second)
+			tt := ui.NewTester(a.view, 1280, 780)
+			defer tt.Close()
+			tt.SetPreferences(ui.Preferences{ReduceMotion: tc.reduce})
+			tt.Frame()
+			tt.Advance(time.Second)
+			tt.Frame()
+
+			want := float32(180.0 / 249.0)
+			a.pl.Seek(180 * time.Second)
+			a.redraw()
+			tt.Frame()
+
+			if a.barScrub.gliding || abs32(a.barScrub.shown-want) > 1e-4 {
+				t.Fatalf("expected immediate jump to %v, got shown=%v gliding=%v", want, a.barScrub.shown, a.barScrub.gliding)
+			}
+			tt.Advance(16 * time.Millisecond)
+			if tt.FrameRequested() {
+				t.Fatal("motionOff progress bar requested extra animation frame")
+			}
+		})
+	}
+}
+
+// Dragging the progress bar tracks the pointer immediately with zero lag,
+// while a plain click on a new spot glides smoothly to it.
+func TestScrubDragTracksDirectly(t *testing.T) {
+	a := playerBarLayoutApp()
+	a.settings.BarSpin = false
+	a.settings.Smoke = false
+	a.settings.Motion = "full"
+	a.pl.Seek(25 * time.Second) // ~10%
+	tt := ui.NewTester(a.view, 1280, 780)
+	defer tt.Close()
+	tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	bar := barElement(t, tt, "播放进度")
+	y := bar.Y + bar.H/2
+	at := func(f float32) ui.Point { return ui.Point{X: bar.X + bar.W*f, Y: y} }
+
+	// Pure click at 75%: glides smoothly rather than teleporting on the first frame.
+	start := a.barScrub.shown
+	tt.ClickAt(at(0.75))
+	tt.Frame()
+	if !a.barScrub.gliding {
+		t.Fatalf("plain click did not glide (shown=%v)", a.barScrub.shown)
+	}
+	tt.Advance(40 * time.Millisecond)
+	tt.Frame()
+	if a.barScrub.shown <= start+0.02 || a.barScrub.shown >= 0.72 {
+		t.Fatalf("plain click did not interpolate smoothly: start=%v cur=%v", start, a.barScrub.shown)
+	}
+	// Let the click settle.
+	for range 40 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+
+	// Active drag from 75% down to 30%: tracks 1:1 immediately without lagging.
+	tt.Press(at(0.75), 0)
+	tt.Frame()
+	tt.MoveTo(at(0.30))
+	tt.Frame()
+	if !a.barScrub.dragged {
+		t.Fatal("dragging the bar did not enter direct drag mode")
+	}
+	if a.barScrub.gliding || abs32(a.barScrub.shown-0.30) > 0.02 {
+		t.Fatalf("active drag lagged behind pointer: shown=%v gliding=%v, want ~0.30", a.barScrub.shown, a.barScrub.gliding)
+	}
+	tt.MoveTo(at(0.55))
+	tt.Frame()
+	if abs32(a.barScrub.shown-0.55) > 0.02 {
+		t.Fatalf("continued drag lagged behind pointer: shown=%v, want ~0.55", a.barScrub.shown)
+	}
+	tt.Release(at(0.55))
+	tt.Frame()
+}
+
+// Switching tracks glides smoothly back to the new track's position, and
+// reopening Now Playing after listening elsewhere starts cleanly at the
+// current position without gliding from a stale one.
+func TestScrubTrackSwitchGlidesAndUnmountsCleanly(t *testing.T) {
+	a := playerBarLayoutApp()
+	a.settings.BarSpin = false
+	a.settings.Smoke = false
+	a.settings.Motion = "full"
+	q := []music.Track{
+		fixtureTrack(7, music.Track{Name: "Song A", Duration: 200000}),
+		fixtureTrack(8, music.Track{Name: "Song B", Duration: 200000}),
+	}
+	a.pl.Cue(q)
+	a.pl.Seek(160 * time.Second) // 80%
+	tt := ui.NewTester(a.view, 1280, 780)
+	defer tt.Close()
+	tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	// Switch to Song B (position 0): glides smoothly back from 80% to 0%.
+	a.pl.Next()
+	a.redraw()
+	tt.Frame()
+	if !a.barScrub.gliding {
+		t.Fatalf("track switch did not start gliding (shown=%v)", a.barScrub.shown)
+	}
+	tt.Advance(40 * time.Millisecond)
+	tt.Frame()
+	if a.barScrub.shown <= 0.05 || a.barScrub.shown >= 0.78 {
+		t.Fatalf("track switch did not pass through intermediate position: shown=%v", a.barScrub.shown)
+	}
+	for range 40 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	if a.barScrub.gliding || a.barScrub.shown > 0.002 {
+		t.Fatalf("track switch did not settle at 0: shown=%v gliding=%v", a.barScrub.shown, a.barScrub.gliding)
+	}
+
+	// Open Now Playing at 20%, close it, advance playback to 70%, then reopen:
+	// npScrub was unmounted so reopening must start at 70%, not glide from 20%.
+	a.pl.Seek(40 * time.Second)
+	a.nowPlaying = true
+	a.redraw()
+	for range 30 {
+		tt.Advance(30 * time.Millisecond)
+		tt.Frame()
+	}
+	a.nowPlaying = false
+	a.redraw()
+	for range 30 {
+		tt.Advance(30 * time.Millisecond)
+		tt.Frame()
+	}
+	a.pl.Seek(140 * time.Second) // 70%
+	a.nowPlaying = true
+	a.redraw()
+	sawMount := false
+	for range 30 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+		if a.npScrub.shownOK {
+			if a.npScrub.gliding || abs32(a.npScrub.shown-0.70) > 0.01 {
+				t.Fatalf("reopened Now Playing had stale scrub state on first paint: shown=%v gliding=%v", a.npScrub.shown, a.npScrub.gliding)
+			}
+			sawMount = true
+			break
+		}
+	}
+	if !sawMount {
+		t.Fatal("reopened Now Playing never painted npScrub")
+	}
+}

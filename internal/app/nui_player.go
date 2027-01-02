@@ -58,6 +58,14 @@ func (a *app) nScrubber(l *live, st *scrubState, ticks func() int, track, fill, 
 	seek := func() { a.controlSeek(secs(min(at.Peek(), max(0, pl.Duration().Seconds()-1)))) }
 	locked := from(l, a.inMultiTogether)
 
+	myGen := st.mountGen + 1
+	st.mountGen = myGen
+	ui.OnCleanup(func() {
+		if st.mountGen == myGen {
+			st.shownOK, st.gliding, st.shownV, st.dragged = false, false, 0, false
+		}
+	})
+
 	bar := ui.SliderBase(at, 0, dur).Label("播放进度").FocusRing(false).
 		OnHover(func(in bool) {
 			if a.inMultiTogether() {
@@ -66,16 +74,30 @@ func (a *app) nScrubber(l *live, st *scrubState, ticks func() int, track, fill, 
 			}
 			over.Set(in)
 		}).
+		OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button != 0 || a.inMultiTogether() {
+				return
+			}
+			switch ev.Kind {
+			case ui.PointerPress:
+				st.pressX, st.dragged = ev.X, false
+			case ui.PointerMove:
+				if st.held && abs32(ev.X-st.pressX) >= 3 {
+					st.dragged = true
+				}
+			}
+		}).
 		OnPointerMove(func(x, _ float32) { px.Set(x) }).
 		OnPress(func(down bool) {
 			if a.inMultiTogether() {
 				held.Set(false)
-				st.held, st.active = false, false
+				st.held, st.active, st.dragged = false, false, false
 				return
 			}
 			held.Set(down)
 			st.held, st.active = down, down
 			if !down {
+				st.dragged = false
 				// Let go: there, but not right at the end, which would end
 				// the song as it begins to play.
 				seek()
