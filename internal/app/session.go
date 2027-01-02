@@ -57,9 +57,16 @@ func (a *app) saveSession() {
 	current := store.Session{Order: s.Order, At: s.At, Shuffle: s.Shuffle, Repeat: int(s.Repeat), Position: s.Position}
 	old := playbackSession{Session: s}
 	old.Order = nil
+	// Saving a long queue every 30 seconds used to grow and copy two
+	// slices of full tracks several times, even with the window hidden.
+	if v2 {
+		current.Queue = make([]store.StoredTrack, len(s.Queue))
+	}
 	index := make([]int, len(s.Queue))
 	for i, t := range s.Queue {
-		current.Queue = append(current.Queue, store.StoredTrack{Track: t})
+		if v2 {
+			current.Queue[i] = store.StoredTrack{Track: t}
+		}
 		if !legacy.Storable(t) {
 			if !v2 {
 				return
@@ -68,6 +75,9 @@ func (a *app) saveSession() {
 			continue
 		}
 		index[i] = len(old.Queue)
+		if old.Queue == nil {
+			old.Queue = make([]legacy.Saved, 0, len(s.Queue))
+		}
 		old.Queue = append(old.Queue, legacy.Saved{Track: t})
 	}
 	// Order indexes Queue, and At indexes Order. If the current song

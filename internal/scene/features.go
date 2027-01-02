@@ -80,6 +80,7 @@ func CoverOf(img image.Image) Cover {
 // boxRGB averages source pixels by how much of the destination box
 // they cover, using units of 1/64 of a source pixel.
 func boxRGB(img image.Image, bounds image.Rectangle, x, y int) (r, g, b uint8) {
+	pixels, _ := img.(image.RGBA64Image)
 	w, h := bounds.Dx(), bounds.Dy()
 	left, right := x*w, (x+1)*w
 	top, bottom := y*h, (y+1)*h
@@ -88,7 +89,17 @@ func boxRGB(img image.Image, bounds image.Rectangle, x, y int) (r, g, b uint8) {
 		dy := min(bottom, (sy+1)*coverSide) - max(top, sy*coverSide)
 		for sx := left / coverSide; sx*coverSide < right; sx++ {
 			dx := min(right, (sx+1)*coverSide) - max(left, sx*coverSide)
-			p := color.NRGBA64Model.Convert(img.At(bounds.Min.X+sx, bounds.Min.Y+sy)).(color.NRGBA64)
+			px, py := bounds.Min.X+sx, bounds.Min.Y+sy
+			// JPEG covers are opaque. RGBA64At gets the same channels
+			// without allocating two color interfaces per pixel. Keep the
+			// original straight colors for translucent and transparent art.
+			var p color.NRGBA64
+			if pixels != nil {
+				p = color.NRGBA64(pixels.RGBA64At(px, py))
+			}
+			if p.A != 0xffff {
+				p = color.NRGBA64Model.Convert(img.At(px, py)).(color.NRGBA64)
+			}
 			weight := float64(dx * dy)
 			red += float64(p.R) * weight
 			green += float64(p.G) * weight

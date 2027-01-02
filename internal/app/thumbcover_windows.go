@@ -7,6 +7,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/egoist/mygo"
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -72,16 +73,43 @@ var (
 	thumbProc  uintptr
 )
 
-// set shows img, as thumbImage makes it, as the thumbnail of the window
-// hwnd, and with nil the window again.
+// prepareThumb sizes the cover off the main thread for the room DWM last
+// asked for. If it asks for another before we finish, give sizes it anew.
+func (a *app) prepareThumb(st thumbState) {
+	cover, room := a.pl.Cover(), a.thumb.wanted()
+	go func() {
+		// Use the same still frame of animated WebP art as the player bar.
+		img := thumbImage(stillCover(cover))
+		var ready *thumbPixels
+		if img != nil {
+			w, h := thumbRoom(room[0], room[1])
+			ready = scaleThumb(img, w, h)
+			if ready != nil {
+				ready.room = room
+			}
+		}
+		mygo.RunOnMain(func() {
+			if now := a.thumbsAt; now != nil && now.track == st.track && now.cover && !now.switcher {
+				a.thumb.setReady(a.win.NativeHandle(), img, ready)
+			}
+		})
+	}()
+}
+
+// set shows img as the thumbnail of the window hwnd, and with nil the
+// window again.
 func (c *coverThumb) set(hwnd uintptr, img image.Image) {
+	c.setReady(hwnd, img, nil)
+}
+
+func (c *coverThumb) setReady(hwnd uintptr, img image.Image, ready *thumbPixels) {
 	if hwnd == 0 || procDwmSetIconicThumb.Find() != nil {
 		return
 	}
 	had := c.img != nil
-	c.hwnd, c.img, c.ready = hwnd, img, nil
+	c.hwnd, c.img, c.ready = hwnd, img, ready
 	if img != nil && c.next == 0 && !c.hook() {
-		c.img = nil // DWM would ask and hear nothing
+		c.img, c.ready = nil, nil // DWM would ask and hear nothing
 		return
 	}
 	if (img != nil) != had {
@@ -98,10 +126,8 @@ func (c *coverThumb) set(hwnd uintptr, img image.Image) {
 	}
 }
 
-// thumbKept is how many pixels wide or high the cover kept for thumbnails
-// is at most: twice what the largest shows (thumbMaxArea), which scale from
-// it as they do from the picture, of 2000 pixels and more, whose pixels
-// would take megabytes for as long as the song plays.
+// thumbKept is the side of the RGBA image we keep to scale from when
+// DWM asks for another size, twice what the largest thumbnail shows.
 const thumbKept = 400
 
 // thumbImage decodes cover, a picture's file, to make thumbnails of; nil
@@ -114,6 +140,12 @@ func thumbImage(cover []byte) image.Image {
 	}
 	b := img.Bounds()
 	if b.Dx() <= thumbKept && b.Dy() <= thumbKept {
+		return img
+	}
+	// A usual 600px JPEG in YCbCr takes less than the 400px RGBA copy.
+	// Scale from it directly, saving the copy and a 7 MB scratch buffer.
+	if y, ok := img.(*image.YCbCr); ok && max(b.Dx(), b.Dy()) <= 600 &&
+		cap(y.Y)+cap(y.Cb)+cap(y.Cr) <= thumbKept*thumbKept*4 {
 		return img
 	}
 	w, h := fitThumb(b.Dx(), b.Dy(), thumbKept, thumbKept)
@@ -173,15 +205,18 @@ func (c *coverThumb) message(msg, wp, lp uintptr) uintptr {
 // larger cover, held to thumbMaxArea.
 var thumbFirstRoom = [2]int{200, 102}
 
+func (c *coverThumb) wanted() [2]int {
+	if c.room == ([2]int{}) {
+		return thumbFirstRoom
+	}
+	return c.room
+}
+
 // push gives DWM the cover before the pointer next comes, made for the room
 // it last asked for, else the first room. Only when it takes none is it left
 // to ask.
 func (c *coverThumb) push() {
-	room := c.room
-	if room == ([2]int{}) {
-		room = thumbFirstRoom
-	}
-	if !c.give(room) {
+	if !c.give(c.wanted()) {
 		dwmInvalidateIconicBitmaps(c.hwnd)
 	}
 }

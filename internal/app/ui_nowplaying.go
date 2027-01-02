@@ -301,7 +301,7 @@ func (a *app) nowPlayingBody(v *npView) {
 		case npStage:
 			// The stage takes the whole view: the lyrics are the show, the
 			// controls a slim bar at the foot.
-			a.stage(v.tr, v.accent)
+			when(func() bool { return !a.mem.trimmed }, func() { a.stage(v.tr, v.accent) })
 			a.stageBar(v)
 		case npAnalysis:
 			a.analysisPane(v.tr, v.accent, v.w, v.h, v.calm)
@@ -663,7 +663,9 @@ func (a *app) npPaneBody(v *npView) {
 	}, func(at shown) {
 		switch at.pane {
 		case paneLyrics:
-			a.lyricsPane(v)
+			// Avoid laying out every line of each new song for a window
+			// long out of sight. The player and desktop lyrics carry on.
+			when(func() bool { return !a.mem.trimmed }, func() { a.lyricsPane(v) })
 		case paneWiki:
 			a.wikiPane(v.tr())
 		case paneProgram:

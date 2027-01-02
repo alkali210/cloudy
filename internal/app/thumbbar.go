@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"golang.org/x/image/vector"
@@ -64,6 +65,9 @@ func (a *app) syncThumbs() {
 		}
 		a.win.SetTitle(title)
 	}
+	if runtime.GOOS != "windows" {
+		return
+	}
 	window := at != nil && (at.track == (music.TrackKey{}) || at.switcher) // what showed
 	switch {
 	case st.track == (music.TrackKey{}) || st.switcher:
@@ -83,54 +87,50 @@ func (a *app) syncThumbs() {
 		// gives DWM each cover as it comes, so it never has to ask.
 		// Turning the thumbnail off and on (1.3.1, widened by #92) only
 		// made DWM ask again.
-		//
-		// Match the player bar for animated WebP art: the system's
-		// image decoder needs a still frame rather than the animation.
-		cover := a.pl.Cover()
-		go func() {
-			img := thumbImage(stillCover(cover))
-			mygo.RunOnMain(func() {
-				// Unless another song, or the window, took its place.
-				if now := a.thumbsAt; now != nil && now.track == st.track && now.cover && !now.switcher {
-					a.thumb.set(a.win.NativeHandle(), img)
-				}
-			})
-		}()
+		a.prepareThumb(st)
 	}
 	if st.track == (music.TrackKey{}) {
-		if a.thumbButtons {
+		if a.thumbButtons != nil {
 			// The system keeps the buttons a window once had: they hide.
 			hidden := make([]mygo.ThumbButton, thumbButtonCount)
 			for i := range hidden {
 				hidden[i].Hidden = true
 			}
-			a.win.SetThumbBar(hidden)
+			if a.win.SetThumbBar(hidden) == nil {
+				a.thumbButtons = nil
+			}
 		}
+		return
+	}
+	// The buttons act on the current song. A change of title or cover
+	// alone used to encode all four PNGs again, twice per song.
+	if b := a.thumbButtons; b != nil && b.playing == st.playing &&
+		b.dark == st.dark && b.liked == st.liked && b.canLike == st.canLike {
 		return
 	}
 	ink := color.NRGBA{0x1b, 0x1b, 0x1f, 0xff}
 	if st.dark {
 		ink = color.NRGBA{0xff, 0xff, 0xff, 0xff}
 	}
-	play, playTip := thumbGlyph(glyphPlay, ink), "播放"
+	play, playTip := glyphPlay, "播放"
 	if st.playing {
-		play, playTip = thumbGlyph(glyphPause, ink), "暂停"
+		play, playTip = glyphPause, "暂停"
 	}
-	heart, heartTip := thumbGlyph(glyphHeart, ink), "喜欢"
+	heart, heartInk, heartTip := glyphHeart, ink, "喜欢"
 	if st.liked {
-		heart, heartTip = thumbGlyph(glyphHeartFull, likeRed), "取消喜欢"
+		heart, heartInk, heartTip = glyphHeartFull, likeRed, "取消喜欢"
 	}
 	act := func(fn func()) func(*mygo.ThumbButton, *mygo.Window) {
 		return func(*mygo.ThumbButton, *mygo.Window) { fn(); a.syncThumbs(); a.redraw() }
 	}
-	a.thumbButtons = true
-	// Elsewhere than on Windows there are none, and the error says so.
-	a.win.SetThumbBar([]mygo.ThumbButton{
+	if a.win.SetThumbBar([]mygo.ThumbButton{
 		{Icon: thumbGlyph(glyphPrev, ink), ToolTip: "上一首", Click: act(a.controlPrev)},
-		{Icon: play, ToolTip: playTip, Click: act(a.pl.TogglePlay)},
+		{Icon: thumbGlyph(play, ink), ToolTip: playTip, Click: act(a.pl.TogglePlay)},
 		{Icon: thumbGlyph(glyphNext, ink), ToolTip: "下一首", Click: act(a.controlNext)},
-		{Icon: heart, ToolTip: heartTip, Disabled: !st.canLike, Click: act(a.likeCurrent)},
-	})
+		{Icon: thumbGlyph(heart, heartInk), ToolTip: heartTip, Disabled: !st.canLike, Click: act(a.likeCurrent)},
+	}) == nil {
+		a.thumbButtons = &st
+	}
 }
 
 // thumbButtonCount is how many buttons syncThumbs gives the thumbnail, a

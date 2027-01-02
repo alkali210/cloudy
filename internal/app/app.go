@@ -102,8 +102,8 @@ type app struct {
 	// open (thumbswitch_windows.go).
 	thumb    coverThumb
 	thumbsAt *thumbState
-	// thumbButtons tells that the thumbnail was given its buttons.
-	thumbButtons bool
+	// thumbButtons is the last set of visible buttons the system accepted.
+	thumbButtons *thumbState
 	thumbDark    bool
 	altTab       bool
 
@@ -695,7 +695,7 @@ func Run() error {
 			a.notch = newNotch(a)
 		}
 		a.win.OnShow(func() {
-			a.art.setHidden(false)
+			a.windowBack()
 			a.syncDock()
 			a.perf.event("window shown")
 		})
@@ -732,6 +732,7 @@ func Run() error {
 		})
 		a.win.OnMove(a.materialMoved)
 		a.win.OnRestore(func() {
+			a.windowBack()
 			a.perf.event("window restored")
 			a.privateWindowRestored(time.Now())
 		})
@@ -773,6 +774,7 @@ func Run() error {
 		a.win.OnLeaveFullScreen(turned)
 		go a.autoCheckUpdates()
 		if startHidden {
+			a.watchHidden()
 			// The updater takes an update for good once its first start
 			// shows a window. In the tray, none may show before the
 			// computer is turned off, and the next start went back to the

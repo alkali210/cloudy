@@ -238,7 +238,7 @@ func NewPlayer(d Decoder) *Player {
 	p := newPlayer(s, d.SampleRate(), ch, d.Len())
 	// A player dropped while paused would leave its decoder waiting; one
 	// dropped while playing plays to its end, as a sound's do.
-	runtime.AddCleanup(p, func(v *voice) {
+	p.cleanup = runtime.AddCleanup(p, func(v *voice) {
 		mu.Lock()
 		defer mu.Unlock()
 		if v.active {
@@ -266,13 +266,14 @@ func frames(n int64, rate int) time.Duration {
 // A Player plays a sound or a stream: its position, volume, pan, speed and
 // looping are its own.
 type Player struct {
-	v *voice
+	v       *voice
+	cleanup runtime.Cleanup
 }
 
 func newPlayer(src source, rate, ch int, length int64) *Player {
 	v := &voice{src: src, rate: float64(rate), mono: ch == 1, length: length, volume: 1, speed: 1}
 	v.reset(0)
-	return &Player{v}
+	return &Player{v: v}
 }
 
 // Play plays from where the player is, or from the start if it ended.
@@ -536,6 +537,9 @@ func (p *Player) Loop() bool {
 // Close stops the player for good and frees what it decodes with. A
 // sound's players need no closing.
 func (p *Player) Close() {
+	// An OnEnd listener can refer back to p. Left registered, the cleanup
+	// would keep p alive through its voice, along with the whole decoder.
+	p.cleanup.Stop()
 	mu.Lock()
 	defer mu.Unlock()
 	p.v.playing = false
