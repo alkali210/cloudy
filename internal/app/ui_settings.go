@@ -147,13 +147,13 @@ func (a *app) settingsPanel() {
 				ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() { a.settingsSidebar(); a.settingsBody() })
 				ui.Box().Style(style.Position(style.Absolute), style.Top(16), style.Right(16)).Children(func() {
 					fg := now(func() style.Color {
-						if a.previewPinned() {
+						if a.previewStuck() {
 							return white
 						}
 						return ink.muted
 					})
 					bg := now(func() style.Color {
-						if a.previewPinned() {
+						if a.previewStuck() {
 							return style.RGBA(0, 0, 0, .28)
 						}
 						if a.settingsScrolled() {
@@ -901,16 +901,25 @@ func (a *app) settingsBody() {
 				}
 			}
 			page.Children(func() {
-				when(a.previewPinned, func() {
-					// Scrolled past, Now Playing in small stays at the top of
-					// the view, where it stood as it reached it, over the
-					// settings passing under it: sticky, and taking no room. In
-					// the scroll, not over it, so that the wheel over it
-					// scrolls the page.
-					ui.Column().Style(style.Position(style.Sticky), style.Top(0), style.Height(pinnedHeight), style.Margin(0, 0, -pinnedHeight, 0), style.NoShrink(true)).
-						Children(func() { a.nowPlayingPreview(true) })
+				when(a.previewStuck, func() {
+					// Once scrolled to the top of the view, Now Playing in small
+					// stays there and morphs smoothly into its compact form as the
+					// settings pass under it: sticky, taking no room, in the scroll
+					// so that the wheel over it scrolls the page.
+					h := now(a.previewCardHeight)
+					ui.Column().Style(
+						style.Position(style.Sticky),
+						style.Top(0),
+						style.Height(h),
+						style.Margin(func() style.Edges { return style.Pad(0, 0, -h(), 0) }),
+						style.NoShrink(true),
+					).Children(func() { a.nowPlayingPreview(true) })
 				})
-				body()
+				if a.settingsView.tab == settingsNowPlaying && !k.searching {
+					ui.Column().Style(style.ClipInset(now(a.previewBodyClip))).Children(body)
+				} else {
+					body()
+				}
 			})
 		})
 	})
