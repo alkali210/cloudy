@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nya-owo/cloudy/internal/audio"
@@ -374,5 +375,89 @@ func TestScrubTrackSwitchGlidesAndUnmountsCleanly(t *testing.T) {
 	}
 	if !sawMount {
 		t.Fatal("reopened Now Playing never painted npScrub")
+	}
+}
+
+// Moving the played capsule across fractional sub-pixels inside a single
+// device pixel must smoothly increase the leading pixel's coverage rather than
+// stepping once per whole pixel or quarter-pixel.
+func TestScrubPlayedAdvancesSubpixelSmoothly(t *testing.T) {
+	head := ui.NewSignal(float32(50))
+	tt := ui.NewTester(func() {
+		el := ui.Box().Style(style.Width(120), style.Height(20)).Draw(drawn(func(p painter, r ui.Rect) {
+			track := ui.Rect{X: 10, Y: 8, W: 100, H: 4}
+			p.Fill(track, style.RGB(0, 0, 0), 2)
+			drawScrubPlayed(p, track, head.Peek(), 4, func(box ui.Rect) {
+				p.Fill(box, white, 2)
+			})
+		}))
+		redrawn(el, func() { head.Get() })
+	}, 120, 20)
+	defer tt.Close()
+
+	// Sample 8 sub-pixel positions across x in [50, 51).
+	prev := uint8(0)
+	distinct := map[uint8]bool{}
+	for i := range 8 {
+		head.Set(50 + float32(i)/8)
+		tt.Frame()
+		c := tt.Image().RGBAAt(50, 10)
+		if c.R < prev {
+			t.Fatalf("step %d: leading pixel went backwards: %d < %d", i, c.R, prev)
+		}
+		prev = c.R
+		distinct[c.R] = true
+	}
+	if len(distinct) < 6 {
+		t.Fatalf("leading pixel had only %d distinct coverage levels across 8 sub-pixel steps (want >= 6)", len(distinct))
+	}
+}
+
+// While playback is actively advancing (even with BarSpin off), the scrubber
+// requests continuous smooth frames; once playback stalls or holds constant,
+// it backs off to the low-rate per-pixel budget.
+func TestScrubSmoothCadenceDuringActivePlayback(t *testing.T) {
+	a := playerBarLayoutApp()
+	a.settings.BarSpin = false
+	a.settings.Smoke = false
+	a.motion = motionFull
+	pos := 30 * time.Second
+	a.pl.Hold(pos)
+	tt := ui.NewTester(a.view, 1280, 780)
+	defer tt.Close()
+	tt.Frame()
+
+	// Advance playback continuously for ~480ms: after the initial 60ms probe
+	// detects motion, the scrubber should run smoothly at ~60fps rather than
+	// waiting for the ~500ms whole-pixel interval.
+	for range 4 {
+		pos += 16 * time.Millisecond
+		a.pl.Hold(pos)
+		tt.Advance(16 * time.Millisecond)
+	}
+	before := tt.Stats().Frames
+	for range 30 {
+		pos += 16 * time.Millisecond
+		a.pl.Hold(pos)
+		tt.Advance(16 * time.Millisecond)
+	}
+	if got := tt.Stats().Frames - before; got < 24 {
+		t.Fatalf("during active playback, scrubber painted only %d frames in 480ms (want >= 24)", got)
+	}
+
+	// Freeze playback position: after the brief stall window (>250ms), the
+	// scrubber backs off to low-rate per-pixel wakeups.
+	tt.Advance(time.Second)
+	tt.Frame()
+	stalled := 0
+	for range 60 {
+		tt.Advance(time.Second / 60)
+		if tt.FrameRequested() {
+			stalled++
+			tt.Frame()
+		}
+	}
+	if stalled > 3 {
+		t.Fatalf("stalled playback asked for %d frames/sec (want <= 3)", stalled)
 	}
 }

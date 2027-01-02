@@ -19,7 +19,6 @@ type dotRecorder struct {
 func (r *dotRecorder) Now() time.Time { return time.Unix(0, 0) }
 func (*dotRecorder) FillGradient(ui.Rect, ui.LinearGradient, float32) {
 }
-func (*dotRecorder) FillPathGradient(*ui.Path, ui.LinearGradient)  {}
 func (r *dotRecorder) Fill(rect ui.Rect, _ style.Color, _ float32) { r.boxes = append(r.boxes, rect) }
 func (*dotRecorder) Shadow(ui.Rect, float32, float32, float32, float32, float32, style.Color) {
 }

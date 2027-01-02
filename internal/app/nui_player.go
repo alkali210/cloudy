@@ -63,6 +63,7 @@ func (a *app) nScrubber(l *live, st *scrubState, ticks func() int, track, fill, 
 	ui.OnCleanup(func() {
 		if st.mountGen == myGen {
 			st.shownOK, st.gliding, st.shownV, st.dragged = false, false, 0, false
+			st.lastPosOK, st.lastMoved, st.probed = false, time.Time{}, false
 		}
 	})
 

@@ -267,17 +267,23 @@ func (a *app) flyScrub(from, to *flightSpot, k, shown func() float32) {
 				}
 			}
 		}
-		played := scrubPlayedRect(b, y, thick, head, p.Scale())
+		played := ui.Rect{X: b.X, Y: y, W: max(thick, head-b.X), H: thick}
+		trackRect := ui.Rect{X: b.X, Y: y, W: b.W, H: thick}
 		if st.lamp {
 			drawBarGlow(p, played, cy, a.glowColor, a.glowGain()*k)
 		}
 		if smoking > 0 {
 			lv, live := pl.Levels()
 			st.level.step(p.Now(), lv, live)
-			drawStreak(p, played, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
+			drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
+				p.FillGradient(box, ui.LinearGradient{Angle: 90, Oklab: true,
+					From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
+			})
+			drawStreakHead(p, head, cy, thick, st.level.group(0, 6), smoke, smoking)
 		} else {
-			pill := pillPath(played.X, played.Y, played.X+played.W, played.Y+played.H)
-			p.FillPath(&pill, fill)
+			drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
+				p.Fill(box, fill, thick/2)
+			})
 		}
 	}))
 	redrawn(box, func() { k() })

@@ -41,6 +41,12 @@ type scrubState struct {
 	shownOK  bool
 	gliding  bool
 	mountGen uint64
+	// lastPos / lastMoved detect whether playback is actively advancing so
+	// smooth VSync repaints run while playing and fall back when stalled.
+	lastPos   float64
+	lastPosOK bool
+	lastMoved time.Time
+	probed    bool
 	// lens makes the knob a lens of glass, as the sliders of iOS 26 have,
 	// for a bar on glass.
 	lens bool
@@ -146,17 +152,23 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 			}
 		}
 	}
-	played := scrubPlayedRect(r, y, thick, head, p.Scale())
+	played := ui.Rect{X: r.X, Y: y, W: max(thick, head-r.X), H: thick}
+	trackRect := ui.Rect{X: r.X, Y: y, W: r.W, H: thick}
 	if st.lamp {
 		drawBarGlow(p, played, cy, a.glowColor, a.glowGain())
 	}
 	if smoking > 0.01 {
 		lv, live := pl.Levels()
 		st.level.step(p.Now(), lv, live)
-		drawStreak(p, played, head, cy, thick, st.level.group(0, 6), fill, smoke, smoking)
+		drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
+			p.FillGradient(box, ui.LinearGradient{Angle: 90, Oklab: true,
+				From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
+		})
+		drawStreakHead(p, head, cy, thick, st.level.group(0, 6), smoke, smoking)
 	} else {
-		pill := pillPath(played.X, played.Y, played.X+played.W, played.Y+played.H)
-		p.FillPath(&pill, fill)
+		drawScrubPlayed(p, trackRect, head, thick, func(box ui.Rect) {
+			p.Fill(box, fill, thick/2)
+		})
 	}
 	if drops {
 		a.drawTogetherDrops(p, st, r, cy, fill, knob)
@@ -165,8 +177,21 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 		p.Fill(ui.Rect{X: head - w/2, Y: cy - h/2, W: w, H: h}, white, h/2)
 	} else if knob > 0.01 {
 		d := 12 * knob
-		p.Shadow(ui.Rect{X: head - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.3))
-		fillCircle(p, head, cy, d/2, solid(fill))
+		scale := p.Scale()
+		if scale <= 0 {
+			scale = 1
+		}
+		snapHead := snapPix(head, scale)
+		knobDx := head - snapHead
+		paintKnob := func() {
+			p.Shadow(ui.Rect{X: snapHead - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.3))
+			fillCircle(p, snapHead, cy, d/2, solid(fill))
+		}
+		if abs32(knobDx)*scale >= 1e-3 {
+			p.Transform(ui.Translation(knobDx, 0), paintKnob)
+		} else {
+			paintKnob()
+		}
 	}
 	if pressed || st.active {
 		// Dragged, the time it would go to, to a tenth of a second,
@@ -177,6 +202,16 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 			drawChorusName(p, r, (x0+x1)/2, cy-thick/2, st.chorusNamed, named)
 		}
 	}
+	now := p.Now()
+	if pl.Playing() && !st.active && dur > 0 {
+		if !st.lastPosOK {
+			st.lastPos, st.lastPosOK, st.probed = at, true, false
+		} else if at != st.lastPos {
+			st.lastPos, st.lastMoved, st.probed = at, now, true
+		}
+	} else {
+		st.lastPosOK, st.lastMoved, st.probed = false, time.Time{}, false
+	}
 	switch {
 	case gliding:
 		// stepScrub already requested the next animation frame.
@@ -186,18 +221,32 @@ func (a *app) drawScrub(p painter, r ui.Rect, st *scrubState, k scrubLook) {
 		// display would draw.
 		p.After(time.Second / 30)
 	case pl.Playing() && !st.active && dur > 0 && r.W > 0:
-		// Wake on our own once a pixel of the screen has passed so idle
-		// windows keep their frame budget, but piggyback every quarter-pixel
-		// on frames already drawn beside us (the spinning cover, lyrics, or
-		// backdrop) for continuous sub-pixel advance.
 		scale := p.Scale()
 		if scale <= 0 {
 			scale = 1
 		}
 		speed := max(pl.Speed(), 0.25)
 		perPixel := max(16*time.Millisecond, secs(dur/(float64(r.W*scale)*speed)))
-		quarterPixel := max(16*time.Millisecond, perPixel/4)
-		p.Within(quarterPixel, perPixel-quarterPixel+min(perPixel/4, time.Second/15))
+		wantSmooth := a.motion != motionOff && !a.settings.PowerSaver
+		advancing := !st.lastMoved.IsZero() && now.Sub(st.lastMoved) < 250*time.Millisecond
+		switch {
+		case wantSmooth && advancing:
+			// Playback is actively advancing: drive the GPU-translated
+			// sub-pixel edge smoothly on display VSync instead of stepping
+			// once per whole pixel.
+			fps := float32(60)
+			if a.motion == motionLite {
+				fps = 30
+			}
+			p.AnimationFrameRate(fps)
+		case wantSmooth && !st.probed:
+			// Freshly started or resumed: check once shortly to detect live
+			// clock progression without burning frames if playback is held.
+			st.probed = true
+			p.After(min(perPixel, 60*time.Millisecond))
+		default:
+			p.Within(perPixel, min(perPixel, time.Second/15))
+		}
 	}
 }
 
@@ -289,7 +338,7 @@ func (a *app) stepScrub(p painter, st *scrubState, r ui.Rect, target, playV floa
 }
 
 // snapPix rounds v (in DIPs) to whole device pixels at scale, matching
-// MyGo's Painter.snap so path-drawn fills sit flush with box-drawn tracks.
+// MyGo's Painter.snap.
 func snapPix(v, scale float32) float32 {
 	if scale <= 0 {
 		scale = 1
@@ -297,46 +346,32 @@ func snapPix(v, scale float32) float32 {
 	return float32(math.Floor(float64(v*scale)+0.5+1e-3)) / scale
 }
 
-// scrubPlayedRect returns the played capsule's bounds in DIPs: its left,
-// top and bottom edges snapped to device pixels to stay flush with the
-// track, while its right edge stays sub-pixel smooth up to the track's end.
-func scrubPlayedRect(r ui.Rect, y, thick, head, scale float32) ui.Rect {
-	x0 := snapPix(r.X, scale)
-	y0 := snapPix(y, scale)
-	y1 := snapPix(y+thick, scale)
-	xMax := snapPix(r.X+r.W, scale)
-	h := max(y1-y0, 0)
-	x1 := min(xMax, max(x0+h, head))
-	return ui.Rect{X: x0, Y: y0, W: max(x1-x0, 0), H: h}
-}
-
-// pillPath builds a horizontal capsule covering [x0, x1] × [y0, y1] with
-// semicircular caps. Drawn as a path, its leading edge anti-aliases at
-// quarter-pixel precision instead of snapping to whole pixels as p.Fill does.
-func pillPath(x0, y0, x1, y1 float32) ui.Path {
-	var path ui.Path
-	h := y1 - y0
-	if h <= 0 || x1 <= x0 {
-		return path
+// drawScrubPlayed paints the played portion of track up to head at continuous
+// float32 sub-pixel precision on the GPU: the stationary rounded track clips
+// the left cap while a sub-pixel translation in (-1/scale, 0] positions the
+// pixel-snapped capsule's right edge at exact head without whole-pixel or
+// quarter-pixel quantization.
+func drawScrubPlayed(p painter, track ui.Rect, head, thick float32, paint func(ui.Rect)) {
+	scale := p.Scale()
+	if scale <= 0 {
+		scale = 1
 	}
-	rad := min(h/2, (x1-x0)/2)
-	cy := (y0 + y1) / 2
-	lx, rx := x0+rad, x1-rad
-	const k = 0.5522847498
-	rk := rad * k
-	path.MoveTo(lx, y0)
-	if rx > lx {
-		path.LineTo(rx, y0)
+	right := min(track.X+track.W, max(track.X+thick, head))
+	ceilRight := float32(math.Ceil(float64(right*scale))) / scale
+	if ceilRight < track.X+thick {
+		ceilRight = track.X + thick
 	}
-	path.CubeTo(rx+rk, y0, rx+rad, cy-rk, rx+rad, cy)
-	path.CubeTo(rx+rad, cy+rk, rx+rk, y1, rx, y1)
-	if rx > lx {
-		path.LineTo(lx, y1)
+	subDx := right - ceilRight // in (-1/scale, 0]
+	box := ui.Rect{X: track.X, Y: track.Y, W: ceilRight - track.X, H: thick}
+	if abs32(subDx)*scale < 1e-3 {
+		paint(box)
+		return
 	}
-	path.CubeTo(lx-rk, y1, lx-rad, cy+rk, lx-rad, cy)
-	path.CubeTo(lx-rad, cy-rk, lx-rk, y0, lx, y0)
-	path.Close()
-	return path
+	p.Clip(track, thick/2, func() {
+		p.Transform(ui.Translation(subDx, 0), func() {
+			paint(box)
+		})
+	})
 }
 
 // drawWave draws the loudness of the track playing along r as its
@@ -440,9 +475,12 @@ func fillCircle(p painter, cx, cy, r float32, c style.Color) {
 // brightest at its head, with the smoke of the head and its glow, swelling
 // with the bass.
 func drawStreak(p painter, played ui.Rect, head, cy, thick, bass float32, fill, smoke style.Color, smoking float32) {
-	pill := pillPath(played.X, played.Y, played.X+played.W, played.Y+played.H)
-	p.FillPathGradient(&pill, ui.LinearGradient{Angle: 90, Oklab: true,
-		From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)})
+	p.FillGradient(played, ui.LinearGradient{Angle: 90, Oklab: true,
+		From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
+	drawStreakHead(p, head, cy, thick, bass, smoke, smoking)
+}
+
+func drawStreakHead(p painter, head, cy, thick, bass float32, smoke style.Color, smoking float32) {
 	drawSmoke(p, head, cy, p.Now(), bass, smoke, smoking)
 	glow := 9 + 8*bass
 	// A box of its own, round: a box with no size gives a square glow,
