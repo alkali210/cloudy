@@ -16,16 +16,35 @@ func init() {
 		if !ok {
 			return
 		}
-		contents[w] = &content{w, conn, c}
-		w.OnClosed(func() { delete(contents, w) })
+		var p *framePacer
+		if conn.Event != nil {
+			p = newFramePacer(conn, conn.Event)
+			conn.Event = p.event
+		}
+		if origDetach := conn.Detach; origDetach != nil {
+			conn.Detach = func() {
+				if p != nil {
+					p.stop()
+				}
+				origDetach()
+			}
+		}
+		contents[w] = &content{w, conn, c, p}
+		w.OnClosed(func() {
+			if p != nil {
+				p.stop()
+			}
+			delete(contents, w)
+		})
 	}
 }
 
 // content is the target of a window.
 type content struct {
-	w    *mygo.Window
-	conn *surface.Conn
-	ui   surface.Automated
+	w     *mygo.Window
+	conn  *surface.Conn
+	ui    surface.Automated
+	pacer *framePacer
 }
 
 func (c *content) Tree() *platform.AccessTree {

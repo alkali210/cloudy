@@ -594,6 +594,7 @@ func Run() error {
 		a.applyOutput()
 		a.settings.applyAppearance()
 		a.useCompatDisplay()
+		a.applyMaxFPS()
 		a.loadFont()
 		a.npPane = a.lyricsPaneChosen()
 		// Before the window: on Windows it lays out its content as it is

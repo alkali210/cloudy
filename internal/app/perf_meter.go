@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/drive"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nya-owo/cloudy/internal/gpuuse"
@@ -124,6 +125,7 @@ type perfMeter struct {
 	sample  perfSample
 	drawing ui.GraphicsMemory
 	refresh float32
+	capFPS  int       // settings.MaxFPS, so deliberate capping is not judged janky
 	asked   time.Time // when refresh was
 	cur     perfSecond
 	from    time.Time // when cur began
@@ -136,9 +138,19 @@ type perfMeter struct {
 // perfOf returns the meter, made as it is first asked for.
 func (a *app) perfOf() *perfMeter {
 	if a.meter == nil {
-		a.meter = &perfMeter{shown: ui.NewSignal(perfShown{}).OwnedWrite(), beside: ui.NewSignal(float32(0)).OwnedWrite()}
+		a.meter = &perfMeter{shown: ui.NewSignal(perfShown{}).OwnedWrite(), beside: ui.NewSignal(float32(0)).OwnedWrite(), capFPS: a.settings.MaxFPS}
 	}
 	return a.meter
+}
+
+// applyMaxFPS enforces settings.MaxFPS across all native windows and keeps
+// the performance pane's jank thresholds aware of the cap.
+func (a *app) applyMaxFPS() {
+	fps := max(0, a.settings.MaxFPS)
+	drive.SetMaxFrameRate(fps)
+	if a.meter != nil {
+		a.meter.capFPS = fps
+	}
 }
 
 // frame counts a frame of the main window. It runs in every one.
@@ -147,17 +159,29 @@ func (m *perfMeter) frame(f ui.FrameTiming) {
 	if f.Total > m.cur.slowest.Total {
 		m.cur.slowest = f
 	}
-	if d := f.Start.Sub(m.last); d >= perfGap && d < perfPause {
+	gap := perfGap
+	every := perfLate
+	if m.refresh > 0 {
+		every = max(every, time.Duration(float64(time.Second)/float64(m.refresh)))
+	}
+	if m.capFPS > 0 {
+		capPeriod := time.Duration(float64(time.Second) / float64(m.capFPS))
+		every = max(every, capPeriod)
+		// At 60 FPS on 144 Hz, frames alternate between two and three
+		// refreshes apart. Allow the longer interval before adding slack.
+		longest := capPeriod
+		if hz := float64(m.refresh); hz > float64(m.capFPS) {
+			longest = time.Duration(math.Ceil(hz/float64(m.capFPS)) * float64(time.Second) / hz)
+		}
+		gap = max(gap, longest+4*time.Millisecond)
+	}
+	if d := f.Start.Sub(m.last); d >= gap && d < perfPause {
 		m.cur.apart++
 		m.cur.gap = max(m.cur.gap, d)
 	}
 	m.last = f.Start
 	// Late by its own work, or by twice that with the wait for the display,
 	// which present may hold.
-	every := perfLate
-	if m.refresh > 0 {
-		every = max(every, time.Duration(float64(time.Second)/float64(m.refresh)))
-	}
 	if f.Total-f.Present > every || f.Total > 2*every {
 		m.cur.slow++
 	}
@@ -220,9 +244,13 @@ func (m *perfMeter) work(sec perfSecond, took time.Duration, jump perfJumped) pe
 		}
 	}
 	v.memHot = !jump.at.IsZero() && now.Sub(jump.at) < perfJumpFor
-	// Fewer than half the display's, and none late, as over a backdrop that
+	// Fewer than half the target rate, and none late, as over a backdrop that
 	// moves slowly on purpose.
-	sparing := v.verdict == perfSmooth && float64(sec.frames)/max(took.Seconds(), 0.5) < float64(cmp.Or(m.refresh, 60))/2
+	target := float64(cmp.Or(m.refresh, 60))
+	if m.capFPS > 0 && float64(m.capFPS) < target {
+		target = float64(m.capFPS)
+	}
+	sparing := v.verdict == perfSmooth && float64(sec.frames)/max(took.Seconds(), 0.5) < target/2
 	v.why = m.why(v, now, jump, sparing)
 	at := perfBars - len(m.secs)
 	for i, s := range m.secs {
@@ -351,6 +379,7 @@ func (a *app) watchPerfFrames() {
 	m, c := a.perfOf(), ui.Current()
 	m.cur, m.secs, m.trouble, m.from, m.own = perfSecond{}, nil, perfTrouble{}, time.Now(), false
 	m.refresh = c.RefreshRate()
+	m.capFPS = a.settings.MaxFPS
 	ui.OnCleanup(c.WatchFrames(m.frame))
 	if a.win == nil {
 		return // a test, which ticks by itself
@@ -426,6 +455,9 @@ func (a *app) perfReport() string {
 	}
 	if set.coverFlows() {
 		on = append(on, "封面流动")
+	}
+	if set.MaxFPS > 0 {
+		on = append(on, fmt.Sprintf("帧率限制（%d FPS）", set.MaxFPS))
 	}
 	motion := map[int]string{motionOff: "关", motionLite: "精简", motionFull: "完整"}[a.motion]
 	line("已开 %s · 动画 %s", cmp.Or(strings.Join(on, "、"), "无"), motion)

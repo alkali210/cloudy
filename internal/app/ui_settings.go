@@ -93,6 +93,7 @@ func (a *app) openSettingsAt(category settingsCategory) {
 // changed applies the settings everywhere and keeps them.
 func (a *app) changed() {
 	a.settings.save()
+	a.applyMaxFPS()
 	// Motion follows the settings in each window.
 	if a.win != nil {
 		// The theme source reaches the app's loop, which a view built in a
